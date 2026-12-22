@@ -44,15 +44,9 @@ Patch-sized, independent, any order.
     into the RGBA8 output would remove it — a design question before a patch.
   1.4.0 makes this bite harder: under a budget a PNG may now be far larger than
   4096², and the working set scales with it (~4× the output for Adam7 16-bit).
-- **PNG decode speed is now mostly sankoch's inflate.** 1.4.0 and 1.4.1 cut
-  chitra's own share (unfilter word at a time, palette table, word stores); what
-  is left is the inflate — 39 of 46.6 ms on a 1080p RGBA screenshot, 1,258 of
-  1,350 ms on a 4K photo. sankoch 2.8.9's `_deflate_decode_block` copies a match
-  one byte per iteration and decodes every literal through a call, which is
-  where a highly compressible screenshot spends its time. That is sankoch's code
-  (CLAUDE.md: DEFLATE is sankoch's job); measure against sankoch's own
-  benchmarks before filing — "narrow deps, not upstream blame" applies to speed
-  as much as to size. The decode-throughput issue stays open on this.
+- **Re-measure the decode-throughput issue's PNG.** Its cost was sankoch's
+  inflate, which 2.9.0 rewrote: a 256×256 RGBA8 PNG went from 3.76 to 0.51 ms.
+  The issue stays open until its own files are timed against Rust's `image` again.
 - **What 1.4.1 left in chitra's PNG path**: Paeth on photographic rows is
   ~17 ns/byte (arithmetic-bound; the pixel path is no faster there), and the
   RGBA8 colour pass is a copy that unfiltering straight into the output buffer
@@ -69,9 +63,8 @@ Patch-sized, independent, any order.
   second IHDR arrives as `PNG_ERR_HEADER`, a sankoch OOM as
   `PNG_ERR_IDAT_TOO_LARGE`, its `PNG_ERR_INFLATE_LIMIT` arm is dead from 1.3.0,
   and a progressive JPEG now decodes where its `JPEG_PROGRESSIVE` arm used to
-  fire); the sankoch floor for the three stdlib-leaf consumers (cyrius ≥ 6.7.11,
-  where 1.4.0's bundle is verified to compile and decode — mabda pins 6.7.5,
-  kii 6.7.9, aethersafha 6.6.11); mabda's `gpu_texture_load_png` build; and the
+  fire); the sankoch floor for the three stdlib-leaf consumers (cyrius ≥ 6.7.19 for
+  1.4.2 — mabda pins 6.7.5, kii 6.7.9); mabda's `gpu_texture_load_png` build; and the
   output changes 1.4.0 made on purpose (subsampled JPEG, 16-bpp and 32-bpp
   `BI_RGB` BMP), which any consumer pinning golden pixels will see.
 

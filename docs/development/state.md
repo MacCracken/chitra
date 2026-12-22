@@ -1,11 +1,17 @@
 # chitra — Current State
 
-> **Last refresh**: 2026-11-14 (1.4.1) | **Refresh cadence**: every release.
+> **Last refresh**: 2026-12-22 (1.4.2) | **Refresh cadence**: every release.
 > [`CLAUDE.md`](../../CLAUDE.md) is preferences / process / architecture
 > (durable); this file is **state** (volatile) — it is the home for the
 > version, sizes, and counts `CLAUDE.md` must not inline.
 
 ## Version
+
+**1.4.2** — cut 2026-12-22. ⭐ **Builds on cyrius 6.7.19 and later.** sankoch 2.9.0, in the stdlib from
+there, renamed `ERR_OOM` to `SANKOCH_ERR_OOM`, and chitra did not compile. The pin moves `6.7.18` →
+**`6.7.24`** and `[deps.sankoch]` `2.8.9` → **`2.10.2`**; sankoch **2.9.0** is the new floor. No output
+changed; PNG decodes 3.4–7.4× faster on sankoch's new inflate. The sidecar `dist/chitra.deps` is gone:
+its one leaf now counts as sankoch's.
 
 **1.4.1** — cut 2026-11-14. ⭐ **Decode speed, chitra's share, with no output change.** PNG's unfilter
 goes a word at a time (None / Up 8 bytes per step, Sub / Average / flat-row Paeth a pixel per step at
@@ -224,23 +230,23 @@ Adam7; **JPEG** JFIF baseline including the full T.81 § A.2 scan model;
 **BMP** with an empty deferral list; **GIF** first frame ([ADR 0005](../adr/0005-gif-first-frame-only.md)).
 Four security audits, every format line-by-line reviewed.
 
-`chitra_version()` → **10401**. **4,463 test assertions** across **18 suites**,
-**12,130,693 fuzz assertions** under `--poison`, 17 benchmarks — 0 failures throughout.
+`chitra_version()` → **10402**. **4,463 test assertions** across **18 suites**,
+**12,130,640 fuzz assertions** under `--poison`, 17 benchmarks — 0 failures throughout.
 
 Released tags: 0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.5.0,
 0.5.1, 0.5.2, 0.5.3, 0.6.0, 0.6.1, 0.7.0, 0.7.1, 0.7.2, 0.7.3, 0.8.0, 0.9.0,
-1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.1.0, 1.1.1, 1.1.2, 1.1.3, 1.1.4, 1.2.0, 1.2.1, 1.3.0, 1.3.1 (1.4.0 and 1.4.1 are cut, not tagged)
+1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4, 1.1.0, 1.1.1, 1.1.2, 1.1.3, 1.1.4, 1.2.0, 1.2.1, 1.3.0, 1.3.1, 1.4.0, 1.4.1
 (SemVer; **the public surface is frozen as of 1.0.0** — see
 [`public-surface.md`](public-surface.md) for what that covers and
 [ADR 0010](../adr/0010-the-v1-surface.md) for the calls made to get there).
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in [`cyrius.cyml`](../../cyrius.cyml)
+- **Cyrius pin**: `6.7.24` (in [`cyrius.cyml`](../../cyrius.cyml)
   `[package].cyrius`). This pin is the **only** source of truth — CI and the
   release workflow both read it; no toolchain version is hardcoded in YAML.
   Bumped from `6.5.35` at 1.0.2, from `6.6.2` at 1.0.4, from `6.6.20` at 1.1.0,
-  from `6.7.9` at 1.1.4 and from `6.7.12` at 1.2.1. The 1.2.1 bump: nothing
+  from `6.7.9` at 1.1.4, from `6.7.12` at 1.2.1 and from `6.7.18` at 1.4.2. The 1.2.1 bump: nothing
   6.7.13–6.7.18 changed reaches chitra's code — the 26-file closure the same,
   `dist/` byte-identical but for its version lines and one comment, a 32-file corpus
   byte-identical — and its stdlib `sankoch.cyr` is 2.8.9 (from 6.7.17), the
@@ -252,14 +258,14 @@ Released tags: 0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.5.0,
   Nothing 6.7.10–6.7.12 changed reaches chitra's code: 14 suites green
   unchanged, the 26-file closure the same, `dist/` byte-identical.
 - **sankoch is not from the pin any more (1.1.0).** It is `[deps.sankoch]`,
-  tag **`2.8.9`** (2.8.7 until 1.2.1), `modules = ["dist/sankoch-zlib.cyr"]` —
+  tag **`2.10.2`** (2.8.9 until 1.4.2), `modules = ["dist/sankoch-zlib.cyr"]` —
   the zlib profile, cloned from sankoch's repo and commit-pinned in
   `cyrius.lock`. ⇒ A sankoch fix now arrives with a **tag bump in
   `cyrius.cyml`**, not a cyrius pin bump; the toolchain snapshot's own
   `sankoch.cyr` is not linked. ⭐ 2.8.9 keeps inflate's bit reader on the stack,
   so a warm PNG decode allocates nothing in sankoch (it took 32 B a call through
   2.8.8) — pinned by `png.tcyr`'s png-2 cell.
-- **`lib/`** is the **26-file closure** `rm -rf lib && mkdir lib && cyrius deps`
+- **`lib/`** is the **32-file closure** `rm -rf lib && mkdir lib && cyrius deps`
   produces — the same tree CI builds, and since 1.1.0 the local convention
   too. It is a **real directory, never a symlink** —
   distlib concatenation depends on it (see
@@ -281,8 +287,8 @@ Released tags: 0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.5.0,
   and drop the leaf from `[deps].stdlib` so only one copy links (linking two
   leaves which definition wins ambiguous, and the experiment meaningless).
 - **`cyrius.lock`** (new at 1.0.4): `cyrius deps` writes it whenever `lib/`
-  gains a file it does not cover. It is the **26-file closure plus the sankoch
-  2.8.9 commit pin** (2.8.7 until 1.2.1), and `cyrius deps --verify` passes 26/26 on it. ⚠ Never
+  gains a file it does not cover. It is the **32-file closure plus the sankoch
+  2.10.2 commit pin**, and `cyrius deps --verify` passes 32/32 on it. ⚠ Never
   regenerate it over a full snapshot: a 113/114-entry lock fails `--verify`
   against CI's closure (78 of 113 at 1.0.4). At a pin or sankoch-tag bump:
   `rm -rf lib cyrius.lock && mkdir lib && cyrius deps`. Not gated: CI does not
@@ -403,7 +409,7 @@ Shared:
 - The full frozen list — 31 names, exactly the bundle's `chitra_*` functions — is
   [`public-surface.md`](public-surface.md), checked against `dist/chitra.cyr`
   by `scripts/check-surface.sh` on every `make lint`.
-- `chitra_version()` → **`10401`** (`major*10000 + minor*100 + patch`).
+- `chitra_version()` → **`10402`** (`major*10000 + minor*100 + patch`).
 - Error API: `chitra_err_new` / `chitra_err` / `chitra_err_code` /
   `chitra_err_detail` / `chitra_err_name` / `chitra_err_print_name` + enum
   `ChitraErrCode`.
@@ -670,7 +676,7 @@ plus
 
 ## Sizes
 
-- `dist/chitra.cyr` — **~424 KB** (434,077 bytes / 9,155 lines at 1.4.1; 418,229 / 8,746 at 1.4.0; 339,306 / 7,034 at 1.3.1; `cyrius
+- `dist/chitra.cyr` — **~424 KB** (434,012 bytes / 9,155 lines at 1.4.2; 434,077 / 9,155 at 1.4.1; 418,229 / 8,746 at 1.4.0; 339,306 / 7,034 at 1.3.1; `cyrius
   distlib` reports 6,991 code lines — the 1.1.1 repairs and their comments, and
   the longer `_CHITRA_` / `_chitra_` names of 1.1.2 and 1.1.3), regenerated by `cyrius distlib`
   (= `make dist`). This is the artifact consumers link, and since 1.2.0 its
@@ -696,8 +702,8 @@ plus
   **1.4.0 adds two frozen names** (`chitra_image_decode_budget_via`,
   `chitra_jpeg_decode_cmyk`) and appends `alloc`@56 to `ChitraImage`, moving no
   offset. Consumers re-pin mechanically.
-- `dist/chitra.deps` — the **1**-leaf stdlib sidecar consumers resolve against:
-  `string`. ⭐ **3 → 1 at 1.1.0**: sankoch is a named dep now, so it is not a
+- `dist/chitra.deps` — **absent since 1.4.2**: distlib credits its last leaf, `string`, to sankoch
+  and removes an empty sidecar. How it got there: ⭐ **3 → 1 at 1.1.0**: sankoch is a named dep now, so it is not a
   stdlib leaf, and the bundle no longer `include`s it — consumers get it from
   chitra's `[deps.sankoch]` transitively (closest-wins), so a consumer that has
   chosen its own sankoch bundle is never handed a second one. Measured on 6.7.9
@@ -723,7 +729,7 @@ plus
   ⚠ Through 6.6.2, an unused include in `src/lib.cyr` was not free and not
   local. At 6.6.20 it costs only chitra's own builds — `assert`, `bench`,
   `fmt`, `io` and `str` are still included and called by nothing in `src/`.
-- `build/chitra_smoke` — **~388 KB** (397,128 bytes at 1.4.1; 384,840 at 1.4.0; 352,024 bytes at 1.2.1 on cyrius 6.7.18
+- `build/chitra_smoke` — **~357 KB** (365,280 bytes at 1.4.2, 12,808 with `CYRIUS_DCE=1`; 397,128 at 1.4.1; 384,840 at 1.4.0; 352,024 bytes at 1.2.1 on cyrius 6.7.18
   with the sankoch 2.8.9 `zlib` profile; 347,912 at 1.1.1 on 6.7.9, 343,776 at 1.1.0, 803,448 at 1.0.4 with the
   full bundle, 597,256 on 6.6.2, 601,408 on 6.5.35), built from
   `programs/smoke.cyr` (19 L) via `make build`; **36,680 B** with
@@ -971,22 +977,22 @@ path in the library (no chroma planes, no upsample, no color convert).
 
 ## Quality gates
 
-All green at 1.3.1 on cyrius 6.7.18 + sankoch 2.8.9:
+All green at 1.4.2 on cyrius 6.7.24 + sankoch 2.10.2, but for the rows that say otherwise:
 
 | gate | command | result |
 |---|---|---|
-| link check | `make build` | OK, 352,024 bytes (36,632 with `CYRIUS_DCE=1`), no warnings |
+| link check | `make build` | OK, 365,280 bytes (12,808 with `CYRIUS_DCE=1`), no warnings |
 | tests | `make test` | 4,463/4,463, 0 failures, 18 suites |
-| fuzz | `make fuzz` (`--poison`) | 12,130,693/12,130,693, 0 failures (1.4.0: JPEG gains a progressive and a CMYK mode, each through a counting `Allocator`) |
+| fuzz | `make fuzz` (`--poison`) | 12,130,640/12,130,640, 0 failures (1.4.0: JPEG gains a progressive and a CMYK mode, each through a counting `Allocator`) |
 | bench | `make bench` / `make bench-build` | 17 benchmarks, fixtures self-verified, ~2 s; CI compiles the harness (`bench-build`, 1.1.1) but does not run it |
 | lint | `make lint` | 0 warnings and 0 untracked deferrals (`--strict-deferrals` on since 1.1.1); lint's own exit status is gated |
 | fmt | `make fmt-check` | clean |
 | vet | `make vet` | 1 dep, 0 untrusted, 0 missing |
 | version | `make version-check` | consistent across VERSION, cyrius.cyml, CHANGELOG.md, README.md, `chitra_version()` and every `chitra_version()` claim in this file; fails closed on a missing or restyled README line (1.1.1) |
-| dist | `make dist` + `cyrius check --with-deps dist/chitra.cyr` | compiles clean; sidecar 1 leaf (`string`) |
-| lock | CI: `cyrius deps --locked`, then `git diff --exit-code cyrius.lock` | fails on a missing, stale, re-pointed or rewritten lock (1.1.1, C-28); `cyrius deps --verify` 26/26 locally |
+| dist | `make dist` + `cyrius check --with-deps dist/chitra.cyr` | compiles clean; no sidecar |
+| lock | CI: `cyrius deps --locked`, then `git diff --exit-code cyrius.lock` | fails on a missing, stale, re-pointed or rewritten lock (1.1.1, C-28); `cyrius deps --verify` 32/32 locally |
 | oracle | out-of-tree, 53-file corpus | 52/52 decodable files byte-identical to 1.1.0 (and so to 1.0.3@6.6.2); `jpg_q5.jpg` now refuses as `JPEG_MODE`. Exact vs `djpeg -nosmooth` / ImageMagick except BMP 565/555 bit replication (ffmpeg exact). Not re-run at 1.2.1 or 1.3.0; a generated 32-file corpus (every format, the progressive and q5 refusals) is byte-identical across 6.7.12 + 2.8.7 → 6.7.18 + 2.8.9 instead. **1.3.0**: nine large ImageMagick PNGs — RGB8 3000×2000, RGBA16 / grey16 / grey+alpha8 / palette8 at 4096×4096, Adam7 RGB8 2600² and RGB16 3000², and grey8 4096×4095 / 4096×4096 on either side of 16 MiB — all byte-identical to `magick … rgba:-`; 1.2.1 refused all but the 4096×4095 control as code 35. **1.3.1**: the same nine plus a 4096×4096 RGBA16 Adam7 file and two files re-chunked as a single IDAT, all still byte-identical after the in-place unfilter and the single-IDAT path |
-| consumer shape | `make consumer-shape` (1.1.4) | every suite (18, 4,463 assertions) rebuilt with the stdlib `"sankoch"` leaf — the full 2.8.9 bundle of chitra's 6.7.18 pin — in place of the zlib profile; the shape kii / mabda / aethersafha link. Fails on a 6.7.9 pin (stdlib sankoch 2.8.3), at exactly the png-3 floor cells |
+| consumer shape | `make consumer-shape` (1.1.4) | every suite (18, 4,463 assertions) rebuilt with the stdlib `"sankoch"` leaf — the full 2.10.2 bundle of chitra's 6.7.24 pin — in place of the zlib profile; the shape kii / mabda / aethersafha link. Fails on a 6.7.9 pin (stdlib sankoch 2.8.3), at exactly the png-3 floor cells |
 | downstream | scratch kii + three consumer shapes against this tree (not re-run at 1.2.1, 1.3.0 or 1.3.1) | kii builds; its 5 suites (599 assertions) and 1 M-iteration decode + `alloc_reset()` fuzz pass. No-sankoch, stdlib-`sankoch` and own-`[deps.sankoch]` consumers each link exactly one sankoch bundle and decode correctly |
 | anchors | `./scripts/check-anchors.sh --suspect` | **96** anchors, 0 suspicious. Since 1.1.1 (C-36) it also flags a citation that lands on a comment-only line (COMMENT) or away from the backticked identifier it names (IDENT), and **exits 1** when anything is flagged; CHANGELOG.md is excluded alongside `docs/audit/`. ⚠ It still cannot know what an uncited line was meant to say — a citation to a real code line naming no identifier is only checked for landing on code |
 | surface | `./scripts/check-surface.sh` | the bundle's `chitra_*` functions are exactly the 31 frozen (29 through 1.3.x; 1.2.0 made it an equality); 37 `ChitraErrCode` members, each named and value-pinned (1.1.1, C-9); 152 top-level globals and 205 functions at 1.4.0, every one chitra-prefixed. Run by CI since 1.0.3 (B-9) |
@@ -998,15 +1004,15 @@ and it is exactly what drifted in 0.3.1.
 
 ## Dependencies
 
-- **sankoch** — `[deps.sankoch]` tag `2.8.9`, **`zlib` profile**
+- **sankoch** — `[deps.sankoch]` tag `2.10.2`, **`zlib` profile**
   (`dist/sankoch-zlib.cyr`, 1.1.0): RFC 1950/1951 `zlib_decompress` +
   `crc32` + `adler32` (DEFLATE is sankoch's, not chitra's — it backs PNG IDAT
   inflate + chunk CRC), and no other codec. Brings its own `alloc` /
   `atomic` / `sync`; the API lock is a BSS cell since 2.8.6, so `thread` is
   gone. The JPEG path takes **no** sankoch — its entropy (Huffman) decode is
   chitra's own.
-- **stdlib** (**8** leaves in `[deps].stdlib`; consumers get only the **1**
-  in `dist/chitra.deps` — see *Sizes*): `string`, `fmt`, `alloc`, `io`, `str`,
+- **stdlib** (**9** leaves in `[deps].stdlib`, with `sync`; consumers get none from
+  chitra, only sankoch's — see *Sizes*): `string`, `fmt`, `alloc`, `io`, `str`,
   `syscalls`, `assert`, `bench`. `sankoch` and `thread` left at 1.1.0.
   ⚠ **Was 13 until 1.0.1**,
   which dropped `args`, `flags` and `vec` — declared and referenced nowhere,

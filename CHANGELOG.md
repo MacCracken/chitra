@@ -9,6 +9,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 _Nothing yet._
 
+## [1.4.2] - 2026-12-22 — builds on cyrius 6.7.19 and later
+
+A repair, found moving aethersafha to cyrius 6.7.24: chitra did not compile there. **No output
+changed.**
+
+### Fixed
+
+- **`undefined variable 'ERR_OOM'` with sankoch 2.9.0 or later.** sankoch 2.9.0 renamed its error
+  codes (`ERR_<NAME>` → `SANKOCH_ERR_<NAME>`), and the stdlib carries that sankoch from cyrius
+  6.7.19. The PNG inflate's out-of-memory check used the old name; it uses the new one.
+
+### Changed
+
+- ⚠ **chitra now needs sankoch 2.9.0 or later.** A consumer that takes sankoch from the stdlib needs
+  cyrius 6.7.19 or later; one with its own `[deps.sankoch]` needs tag 2.9.0 or later. chitra 1.4.1
+  is the last release for older ones.
+- `[deps.sankoch]` 2.8.9 → **2.10.2**; the cyrius pin 6.7.18 → **6.7.24**. `"sync"`, which sankoch's
+  zlib profile includes, is listed in `[deps] stdlib`, so `cyrius.lock` covers it.
+- **`dist/chitra.deps` is gone, by distlib's design.** Its one leaf, `string`, now counts as
+  sankoch's, and distlib removes a sidecar left empty. Consumers change nothing: four shapes (no
+  stdlib at all, `alloc` alone, the stdlib `"sankoch"` leaf, an own `[deps.sankoch]`) resolve, build
+  and run. CI's dist check now asks git about the whole of `dist/`, so a removed or a new sidecar
+  is caught as well as a changed one.
+
+### Measured — interleaved A/B against 1.4.1 on its own pin, minimum of 5 rounds
+
+| 256×256 | 1.4.1 | 1.4.2 | |
+|---|---:|---:|---|
+| PNG RGBA8 | 3.76 ms | 0.51 ms | 7.4× faster |
+| PNG RGB8 | 3.58 ms | 0.59 ms | 6.0× |
+| PNG palette | 2.92 ms | 0.58 ms | 5.0× |
+| PNG RGBA8, Adam7 | 7.49 ms | 2.20 ms | 3.4× |
+| JPEG, BMP, GIF | | | 1.3–1.5× |
+
+PNG's gain is sankoch's new inflate. JPEG, BMP and GIF use no sankoch, so theirs is the compiler's.
+
+### Verified
+
+- 300 generated files (PNG, JPEG, BMP, GIF; sound, damaged and cut) decode to the same pixels and
+  the same error codes as 1.4.1. 12,000 PNGs with damaged zlib streams behind sound CRCs get the
+  same verdict from 1.4.1, 1.4.2 and zlib itself.
+- 18 suites, 4,463 assertions, the same again in the stdlib-`sankoch` consumer shape, which fails to
+  compile without the fix; 12,130,640 fuzz assertions under `--poison`. That is 53 fewer than 1.4.1:
+  `fuzz_png`'s fixtures are compressed by sankoch, whose output changed, so its mutations land
+  elsewhere.
+
 ## [1.4.1] - 2026-11-14 — PNG and JPEG decode speed, the part that is chitra's
 
 A patch: faster, and **no output changed** — every file in every reference corpus decodes to

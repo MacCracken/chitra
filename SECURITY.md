@@ -50,11 +50,12 @@ For PNG, DEFLATE decompression itself is **not** chitra's code — it is
 `sankoch`'s job (RFC 1950 / 1951 `zlib_decompress`); chitra owns the framing, the
 bounds discipline around the inflate call, and the post-inflate exact-size check.
 ⚠ **Which sankoch runs is the consumer's program's choice, not chitra's.** chitra
-pins the 2.8.9 `zlib` profile, but a consumer's own sankoch bundle wins
-(closest-wins), and below **2.8.6** inflate accepts stream classes zlib refuses
-(incomplete Huffman codes, `hdist` 31/32). chitra's guarantee that its PNG path
-refuses what zlib refuses therefore holds only when the linked sankoch is ≥ 2.8.6
-— see the getting-started guide for the toolchain mapping. Since 1.1.4 CI also
+pins the 2.10.2 `zlib` profile, but a consumer's own sankoch bundle wins
+(closest-wins). Below **2.8.6** inflate accepts stream classes zlib refuses
+(incomplete Huffman codes, `hdist` 31/32), and chitra's guarantee that its PNG path
+refuses what zlib refuses would not hold. Since 1.4.2 such a sankoch cannot be linked:
+chitra does not compile below **2.9.0** — see the getting-started guide for the
+toolchain mapping. Since 1.1.4 CI also
 runs every suite in that stdlib-`sankoch` consumer shape on chitra's own pin
 (`make consumer-shape`), and fails if that toolchain's stdlib sankoch is below
 the floor.

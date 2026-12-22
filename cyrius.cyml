@@ -5,7 +5,7 @@ description = "chitra (चित्र — image / picture) — pure-Cyrius CPU 
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/chitra"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 # chitra is a library — no CLI binary. `cyrius build` targets a smoke
 # program that links the full include chain to prove lib.cyr parses clean.
@@ -46,9 +46,11 @@ stdlib = [
     "syscalls",
     "assert",
     "bench",
+    # sankoch's zlib profile includes it; listed so lib/ and cyrius.lock cover it:
+    "sync",
 ]
 
 [deps.sankoch]
 git = "https://github.com/MacCracken/sankoch.git"
-tag = "2.8.9"
+tag = "2.10.2"
 modules = ["dist/sankoch-zlib.cyr"]

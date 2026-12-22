@@ -23,7 +23,7 @@
 # sidecar). `assert`, `bench`, `fmt`, `io` and `str` below are called by nothing in src/ and now cost
 # only chitra's own builds. See docs/development/issues/archived/2026-08-31-*.md.
 # ⇒ Still add an include only when a symbol needs it — and if a future pin reverts the derivation,
-# CI's dist-sync step diffs `dist/chitra.deps` and fails before a consumer is re-billed.
+# CI's dist-sync step sees `dist/chitra.deps` come back and fails before a consumer is re-billed.
 
 # ================================================================
 # Standard library

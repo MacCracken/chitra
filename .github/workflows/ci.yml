@@ -46,7 +46,7 @@ jobs:
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
-        # `cyrius deps` reads cyrius.cyml: the 8 [deps].stdlib leaves
+        # `cyrius deps` reads cyrius.cyml: the 9 [deps].stdlib leaves
         # (string/fmt/alloc/io/str/syscalls/assert/bench) come from the
         # installed toolchain, and [deps.sankoch] (tag 2.8.7, the zlib profile
         # dist/sankoch-zlib.cyr — not the full stdlib sankoch) is cloned from
@@ -128,25 +128,24 @@ jobs:
 
       - name: Verify dist bundle is in sync with src/
         # B-11 (1.0.3): BOTH artifacts, not just the bundle. `cyrius distlib`
-        # also writes dist/chitra.deps, and `cyrius deps` treats that sidecar as
+        # also owns the sidecar dist/chitra.deps (absent while chitra needs no leaf
+        # beyond sankoch's), and `cyrius deps` treats a sidecar as
         # AUTHORITATIVE for every consumer — a stale leaf list is a bill every
         # downstream build pays and cannot decline (the 1.0.1 lesson). Diffing
         # only chitra.cyr let it drift green.
         run: |
           cyrius distlib
-          stale=0
-          if ! git diff --quiet dist/chitra.cyr; then
-            echo "ERROR: dist/chitra.cyr is stale. Run 'cyrius distlib' and commit the result."
-            git --no-pager diff dist/chitra.cyr | head -40
-            stale=1
+          # Status, not a diff of named files: distlib removes a sidecar left with
+          # no leaves and writes one when a leaf returns, and a diff cannot see an
+          # untracked file.
+          stale="$(git status --porcelain -- dist)"
+          if [ -n "$stale" ]; then
+            echo "ERROR: dist/ is stale. Run 'cyrius distlib' and commit the result."
+            echo "$stale"
+            git --no-pager diff -- dist | head -60
+            exit 1
           fi
-          if ! git diff --quiet dist/chitra.deps; then
-            echo "ERROR: dist/chitra.deps is stale. Run 'cyrius distlib' and commit the result."
-            git --no-pager diff dist/chitra.deps
-            stale=1
-          fi
-          [ $stale -eq 0 ] || exit 1
-          echo "dist/chitra.cyr and dist/chitra.deps match src/"
+          echo "dist/ matches src/"
 
       - name: Check public surface
         # B-9 (1.0.3): THE FROZEN-SURFACE GATE RAN NOWHERE. CLAUDE.md and

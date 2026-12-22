@@ -1,6 +1,6 @@
 # chitra
 
-Version: 1.4.1
+Version: 1.4.2
 
 **chitra** (चित्र — Sanskrit: *image / picture*) is a pure-Cyrius CPU
 raster image decoder, a sibling AGNOS package in the mould of `sakshi` /
@@ -174,16 +174,16 @@ is a bug fix — the § 13.13 depth-16 rescaling change in 0.7.x changed every
 
 ## Dependencies
 
-- **sankoch, `zlib` profile** — `[deps.sankoch]` tag `2.8.9`,
+- **sankoch, `zlib` profile** — `[deps.sankoch]` tag `2.10.2`,
   `dist/sankoch-zlib.cyr`: zlib inflate + CRC-32, and none of sankoch's other
   codecs.
-- **Cyrius stdlib** (8 leaves to build chitra itself) — `string`, `fmt`,
-  `alloc`, `io`, `str`, `syscalls`, `assert`, `bench`. Resolved with sankoch
+- **Cyrius stdlib** (9 leaves to build chitra itself) — `string`, `fmt`,
+  `alloc`, `io`, `str`, `syscalls`, `assert`, `bench`, `sync`. Resolved with sankoch
   by `cyrius deps` into `lib/`.
-- **What a consumer links**: `dist/chitra.deps` names one stdlib leaf
-  (`string`), and sankoch arrives through chitra's `[deps.sankoch]` — unless
+- **What a consumer links**: `dist/chitra.cyr`, and sankoch, which arrives
+  through chitra's `[deps.sankoch]` with the stdlib leaves it needs — unless
   the consumer already links a sankoch bundle of its own, which then wins
-  (one sankoch bundle per program).
+  (one sankoch bundle per program) and must be **2.9.0 or later**.
 
 All deps are pinned in `cyrius.cyml`, the toolchain pin with them.
 

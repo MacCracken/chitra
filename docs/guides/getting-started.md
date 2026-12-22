@@ -96,17 +96,14 @@ program already links a sankoch bundle — a stdlib `"sankoch"` leaf or your own
 allows **one bundle per program**, so never add a second. Then run
 `cyrius deps`.
 
-⚠ **If your sankoch wins, it must be at least 2.8.6.** chitra's own manifest
-pins 2.8.9, but closest-wins means a bundle you link replaces it, and nothing
-checks its version. Below 2.8.6, inflate accepts stream classes zlib refuses
-(incomplete Huffman codes, `hdist` 31/32), so chitra decodes PNGs that libpng
-and ImageMagick reject, and it also misses 2.8.5–2.8.6's CRC and inflate
-speed-ups. A stdlib `"sankoch"` leaf is 2.8.9 from cyrius 6.7.17 and 2.8.7 from
-**cyrius 6.7.11**; 6.7.6–6.7.10
-ship 2.8.3, 6.7.5 ships 2.8.2 and 6.6.5–6.6.18 ship 2.8.0. On an older
-toolchain, declare `[deps.sankoch]` at 2.8.6 or later instead of the stdlib
-leaf. chitra's own pin (cyrius 6.7.18, stdlib sankoch 2.8.9) meets the floor,
-and since 1.1.4 CI runs every suite in exactly this shape — the stdlib leaf in
+⚠ **If your sankoch wins, it must be at least 2.9.0.** chitra's own manifest
+pins 2.10.2, but closest-wins means a bundle you link replaces it. sankoch 2.9.0
+renamed its error codes, and with an older one the build stops at
+`undefined variable 'SANKOCH_ERR_OOM'`. A stdlib `"sankoch"` leaf is 2.10.2 from
+cyrius 6.7.21 and 2.10.1 from **cyrius 6.7.19**. On an older toolchain, declare
+`[deps.sankoch]` at 2.9.0 or later instead of the stdlib leaf, or stay on chitra
+1.4.1, whose own floor is sankoch 2.8.6. chitra's own pin (cyrius 6.7.24, stdlib
+sankoch 2.10.2) meets the floor, and since 1.1.4 CI runs every suite in exactly this shape — the stdlib leaf in
 place of chitra's profile — on that pin (`make consumer-shape`), so it fails if
 chitra ever pins a toolchain below it.
 
