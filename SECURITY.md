@@ -140,6 +140,11 @@ decode. Each maps to a `ChitraErrCode`
   the compressed size either: the 80.8 MB file re-chunked that way spends
   **201,405,384 bytes**. Split IDATs (libpng, ImageMagick) are still
   concatenated first.
+  **`chitra_png_decode_rgba16` (1.5.0)** returns twice as many bytes and needs at
+  most ~3× that plus the compressed size: 500,162,881 bytes at its peak for a
+  97.4 MB file of that kind, all of them the caller's `Allocator`'s. Its budget
+  is on its own output, `w * h * 8`, so a caller who moves to it from the 8-bit
+  entry with the same budget is allowed half the pixels.
 - ✅ **Raw-buffer ceiling** — every derived buffer size is bounded by
   `CHITRA_MAX_RAW_BYTES = 268435456` (256 MB)
   ([`src/png_chunks.cyr:38`](src/png_chunks.cyr)), and every allocation is
@@ -349,8 +354,8 @@ conformance, resource and defence-in-depth rather than exploit fixes:
   caller sets it to what it can spend.** `CHITRA_MAX_DIM` and every
   amplification ratio still apply under any budget, so a small file still
   cannot buy a large decode.
-- ✅ **A caller can bound a process (1.4.0).** `chitra_image_decode_budget_via`
-  and `chitra_jpeg_decode_cmyk` take a stdlib `Allocator`: every working buffer
+- ✅ **A caller can bound a process (1.4.0).** `chitra_image_decode_budget_via`,
+  `chitra_jpeg_decode_cmyk` and `chitra_png_decode_rgba16` (1.5.0) take a stdlib `Allocator`: every working buffer
   is returned to it before the call returns (all of them on a refusal), and
   `chitra_image_free` returns the image. Measured by a counting allocator in
   the suites and in the JPEG fuzzer on hostile input: two blocks live after a

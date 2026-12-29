@@ -9,6 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 _Nothing yet._
 
+## [1.5.0] - 2026-12-29 — a PNG at 16 bits per channel
+
+One new entry point, asked for by hada, which reads height maps for games: 256 heights make a
+staircase of a gentle slope, and the file had 65,536. **No output of any existing entry changed.**
+
+### Added
+
+- **`chitra_png_decode_rgba16(a, src, len, max_bytes, err_out)`** — a PNG with every sample at 16 bits:
+  eight bytes per pixel, R G B A as little-endian u16. Depth 16 arrives unrounded; every other depth
+  and a palette are scaled by § 13.12's exact factor, so a caller needs one path. It takes the caller's
+  `Allocator` and a budget on `w * h * 8`, as `chitra_jpeg_decode_cmyk` does, and refuses what the
+  8-bit entry refuses, with the same code. Anything but a PNG is `CHITRA_ERR_SIGNATURE`
+  ([ADR 0016](docs/adr/0016-a-png-at-sixteen-bits.md)).
+- The frozen surface has **32 names** (31 since 1.4.0): additive, so a minor. No record, code or
+  signature changed.
+- `tests/tcyr/png_rgba16.tcyr`; a fuzz mode that holds the new entry to the 8-bit one — both decode or
+  both refuse with one code, and each sample rounds to the 8-bit byte; three benchmark rows.
+
+### Measured
+
+| 256×256, fastest of 20 rounds | |
+|---|---:|
+| 16-bit RGBA to 8 bits (`chitra_png_decode`) | 1.52 ms |
+| 16-bit RGBA to 16 bits | 0.75 ms |
+| 16-bit gray to 16 bits | 0.69 ms |
+| 8-bit RGBA to 16 bits | 0.97 ms |
+
+Keeping the bits is faster than § 13.13's rounding, which divides for each sample. The working set is at
+most ~3× the output plus the compressed size: 500 MB at the peak for a 97.4 MB 4096×4096 RGBA16 Adam7
+file, whose output is 134 MB.
+
+### Verified
+
+- 1,300 generated PNGs — all 15 depth × color-type cells, random filters, Adam7, keys and palettes —
+  against samples worked out in Python from the specification, and those and 12 more against
+  ImageMagick: identical, every bit.
+- 1,444 files (1,312 PNG, 84 JPEG, 36 BMP, 12 GIF) decode through the existing entries to the same
+  pixels and codes as 1.4.2.
+- 19 suites, 4,621 assertions, the same again in the stdlib-`sankoch` consumer shape; 12,362,108
+  fuzz assertions under `--poison`.
+
 ## [1.4.2] - 2026-12-22 — builds on cyrius 6.7.19 and later
 
 A repair, found moving aethersafha to cyrius 6.7.24: chitra did not compile there. **No output

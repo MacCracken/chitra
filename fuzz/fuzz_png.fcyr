@@ -1216,6 +1216,81 @@ fn fuzz_png_degenerate(): i64 {
     return 0;
 }
 
+# ---- 11. chitra_png_decode_rgba16 (1.5.0) --------------------------------
+# The 16-bit entry has a color pass of its own for depth 16 and shares the
+# 8-bit one below it, so the 8-bit entry is its oracle for every input:
+#   - both decode, or both refuse, with the same code;
+#   - every 16-bit sample, rounded as § 13.13 says, IS the 8-bit one.
+# The second is what a crash-only fuzzer misses: swapped bytes, a key compared
+# at the wrong width, or an alpha in the wrong lane all change it. (A lost low
+# byte does not — tests/tcyr/png_rgba16.tcyr pins those.) Both run under one
+# pixel limit: the budgets are the fixed cap's output, at 4 and at 8 bytes.
+fn _rgba16_contract(buf, n, label): i64 {
+    var e8 = 0;
+    var e16 = 0;
+    var ref = chitra_image_decode_budget(buf, n, 67108864, &e8);
+    var img = chitra_png_decode_rgba16(0, buf, n, 134217728, &e16);
+    if (ref == 0) {
+        assert(img == 0, label);
+        assert(e16 != 0, label);
+        if (e16 != 0) { assert_eq(chitra_err_code(e16), chitra_err_code(e8), label); }
+        return 0;
+    }
+    assert(img != 0, label);
+    assert(e16 == 0, label);
+    if (img == 0) { return 0; }
+    var count = chitra_image_width(ref) * chitra_image_height(ref) * 4;
+    assert_eq(chitra_image_width(img) * chitra_image_height(img) * 4, count, label);
+    assert_eq(chitra_image_source_depth(img), chitra_image_source_depth(ref), label);
+    var wide = chitra_image_pixels(img);
+    var narrow = chitra_image_pixels(ref);
+    var wrong = 0;
+    var i = 0;
+    while (i < count) {
+        if ((load16(wide + i * 2) * 255 + 32767) / 65535 != load8(narrow + i)) { wrong = wrong + 1; }
+        i = i + 1;
+    }
+    assert_eq(wrong, 0, label);
+    return 1;
+}
+
+# Random scanlines in every shape (and at depth 16 in every color type, which
+# the shape table has only some of), a flipped byte in a fixture, or a mutated
+# IHDR behind a repaired CRC. Returns 1 when the case decoded.
+fn fuzz_png_rgba16(seed, k): i64 {
+    _fuzz_seed(seed);
+    var lo = 0;
+    var b = 0;
+    var kind = k % 4;
+    if (kind < 2) {
+        var shape = _png_shape((k / 4) % PNG_SHAPES);
+        var depth = _h_field(shape, 2);
+        var ct = _h_field(shape, 3);
+        if (kind == 1) {
+            depth = 16;
+            ct = ((k / 4) % 4) * 2;                      # 0, 2, 4, 6
+        }
+        var trns = _fuzz_next() & 1;
+        if (ct == 4) { trns = 0; }
+        if (ct == 6) { trns = 0; }
+        var w = 1 + (_fuzz_next() % 12);
+        var h = 1 + (_fuzz_next() % 9);
+        var plte_n = 1 + (_fuzz_next() % _h_full_plte(depth));
+        b = _png_build(w, h, depth, ct, _fuzz_next() & 1, plte_n, trns, (_fuzz_next() & 7) == 0, &lo);
+        if (b == 0) { return 0; }
+    }
+    if (kind == 2) {
+        b = _png_fixture((k / 4) % PNG_FIXTURES, &lo);
+        store8(b + ((_fuzz_next() * 256 + _fuzz_next()) % lo), _fuzz_next());
+    }
+    if (kind == 3) {
+        b = _png_fixture((k / 4) % PNG_FIXTURES, &lo);
+        store8(b + 16 + (_fuzz_next() % 13), _fuzz_next());
+        _repair_crc(b, 12, 13);
+    }
+    return _rgba16_contract(b, lo, "png rgba16 against rgba8");
+}
+
 # ---- Heap epochs (1.1.1) ----------------------------------------------
 # cyrius's bump allocator never frees, so every case's decode used to stay on
 # the heap until exit: before this, fuzz_jpeg peaked at ~16 GB RSS and fuzz_gif
@@ -1367,6 +1442,20 @@ fn main(): i64 {
     }
     _fuzz_reclaim();
     println("fuzz_png: 19200 IHDR-geometry cases survived (caps / bomb / mismatch)");
+
+    # 11. chitra_png_decode_rgba16 against the 8-bit entry
+    seed = 1;
+    var decoded = 0;
+    while (seed <= 60000) {
+        decoded = decoded + fuzz_png_rgba16(seed * 2654435761, seed);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _fuzz_reclaim();
+    # A mode that only ever refuses compares nothing.
+    assert(decoded >= 15000, "rgba16 mode decodes at least a quarter of its cases");
+    assert(decoded <= 57000, "rgba16 mode refuses some of its cases");
+    println("fuzz_png: 60000 rgba16 cases agree with rgba8");
 
     # 5. degenerate lengths
     fuzz_png_degenerate();

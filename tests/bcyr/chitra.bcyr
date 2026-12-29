@@ -1014,6 +1014,28 @@ fn _bench_bmp_rle(name): i64 {
 var BENCH_DIM = 256;      # 256x256 = 65,536 px — a realistic small texture
 var ROUNDS = 20;
 
+# The same file through chitra_png_decode_rgba16 (1.5.0): its own color pass at
+# depth 16, the 8-bit pass and a widening below it.
+fn _bench_png16(name, ct, depth): i64 {
+    var lo = 0;
+    var bytes = _mk_png(BENCH_DIM, BENCH_DIM, ct, depth, 0, &lo);
+    var b = bench_new(name);
+    var err = 0;
+    var img = 0;
+    var r = 0;
+    while (r < ROUNDS) {
+        bench_start(b);
+        img = chitra_png_decode_rgba16(0, bytes, lo, BENCH_DIM * BENCH_DIM * 8, &err);
+        bench_stop(b);
+        if (img == 0) { return _fail(name); }
+        r = r + 1;
+    }
+    bench_report(b);
+    _csv_row(b);
+    _per_pixel(b, BENCH_DIM * BENCH_DIM);
+    return 0;
+}
+
 fn _bench_png(name, ct, depth, interlace): i64 {
     var lo = 0;
     var bytes = _mk_png(BENCH_DIM, BENCH_DIM, ct, depth, interlace, &lo);
@@ -1121,6 +1143,9 @@ fn main(): i64 {
     _bench_png("png_palette8_256", 3, 8, 0);
     _bench_png("png_rgba16_256", 6, 16, 0);
     _bench_png("png_rgba8_adam7_256", 6, 8, 1);
+    _bench_png16("png_rgba16_to16_256", 6, 16);
+    _bench_png16("png_gray16_to16_256", 0, 16);
+    _bench_png16("png_rgba8_to16_256", 6, 8);
 
     println("");
     println("-- JPEG decode, 256x256 --");

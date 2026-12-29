@@ -1,0 +1,416 @@
+# tests/tcyr/png_rgba16.tcyr — 1.5.0, ADR 0016: chitra_png_decode_rgba16, a PNG
+# at 16 bits per channel.
+#
+#   - depth 16: every sample arrives as the file has it, both bytes — the 8-bit
+#     entries keep one value in 257;
+#   - every other depth and the palette: § 13.12's exact scaling to 65535;
+#   - a tRNS key is compared at full width, and a neighbour that shares its high
+#     byte stays opaque;
+#   - the budget is on w * h * 8, the caller's Allocator gets every working
+#     buffer back, and a refused allocation is CHITRA_ERR_OOM at every step;
+#   - what the 8-bit entries refuse, this one refuses with the same code.
+#
+# Every expected number is written out from the PNG specification, not taken
+# from a run. The out-of-tree oracle for this entry: 1,300 generated files (all
+# 15 cells, filters, Adam7, keys) against samples worked out in Python, and
+# those and 12 more against ImageMagick — all identical (state.md).
+#
+# ⚠ Checked to fail against 1.4.2: the whole suite (the entry did not exist).
+include "src/lib.cyr"
+include "lib/assert.cyr"
+
+var _WD_BIG = 1073741824;
+
+fn _wd_put32(p, v): i64 {
+    store8(p + 0, (v >> 24) & 255);
+    store8(p + 1, (v >> 16) & 255);
+    store8(p + 2, (v >> 8) & 255);
+    store8(p + 3, v & 255);
+    return 0;
+}
+
+# A chunk at p; `type` is a 4-byte text. Returns its size.
+fn _wd_chunk(p, type: cstring, data, n): i64 {
+    _wd_put32(p, n);
+    var i = 0;
+    while (i < 4) {
+        store8(p + 4 + i, load8(type + i));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < n) {
+        store8(p + 8 + i, load8(data + i));
+        i = i + 1;
+    }
+    _wd_put32(p + 8 + n, crc32(p + 4, n + 4));
+    return 12 + n;
+}
+
+# A PNG of w x h. `rows` holds the scanlines WITH their filter bytes, rawn bytes.
+# plte / trns may be 0 long.
+fn _wd_png(w, h, ct, depth, ilace, rows, rawn, plte, plte_n, trns, trns_n, len_out): i64 {
+    crc32_init_table();
+    var zcap = rawn * 2 + 4096;
+    var z = alloc(zcap);
+    var zl = zlib_compress(rows, rawn, z, zcap);
+    var b = alloc(zl + plte_n + trns_n + 256);
+    store64(b, 727905341920923785);      # 89 50 4E 47 0D 0A 1A 0A
+    var hd[16];
+    _wd_put32(&hd, w);
+    _wd_put32(&hd + 4, h);
+    store8(&hd + 8, depth);
+    store8(&hd + 9, ct);
+    store8(&hd + 10, 0);
+    store8(&hd + 11, 0);
+    store8(&hd + 12, ilace);
+    var o = 8;
+    o = o + _wd_chunk(b + o, "IHDR", &hd, 13);
+    if (plte_n > 0) { o = o + _wd_chunk(b + o, "PLTE", plte, plte_n); }
+    if (trns_n > 0) { o = o + _wd_chunk(b + o, "tRNS", trns, trns_n); }
+    o = o + _wd_chunk(b + o, "IDAT", z, zl);
+    o = o + _wd_chunk(b + o, "IEND", z, 0);
+    store64(len_out, o);
+    return b;
+}
+
+# Big-endian samples from `v` (n of them, i64 each) at p.
+fn _wd_be16(p, v: *i64, n): i64 {
+    var i = 0;
+    while (i < n) {
+        store8(p + i * 2, (v[i] >> 8) & 255);
+        store8(p + i * 2 + 1, v[i] & 255);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn _wd_code(err): i64 {
+    if (err == 0) { return 0; }
+    return chitra_err_code(err);
+}
+
+# Pixel i of img is r,g,b,a, each a little-endian u16.
+fn _wd_px(img, i, r, g, b, a, label): i64 {
+    var p = chitra_image_pixels(img) + i * 8;
+    assert_eq(load16(p), r, label);
+    assert_eq(load16(p + 2), g, label);
+    assert_eq(load16(p + 4), b, label);
+    assert_eq(load16(p + 6), a, label);
+    return 0;
+}
+
+fn _wd_decode(b, lo, label): i64 {
+    var err = 0;
+    var img = chitra_png_decode_rgba16(0, b, lo, _WD_BIG, &err);
+    assert(img != 0, label);
+    assert_eq(err, 0, label);
+    return img;
+}
+
+# ---- depth 16: every bit arrives ------------------------------------
+fn test_depth16_gray_and_its_key() {
+    var v: i64[6];
+    v[0] = 0;
+    v[1] = 1;                            # 8 bits make 0 of it
+    v[2] = 0x1234;                       # the key
+    v[3] = 0x1235;                       # shares the key's high byte
+    v[4] = 0x00FF;
+    v[5] = 65534;
+    var rows[14];
+    store8(&rows, 0);
+    _wd_be16(&rows + 1, &v, 3);
+    store8(&rows + 7, 0);
+    _wd_be16(&rows + 8, &v + 24, 3);
+    var key[2];
+    store8(&key, 0x12);
+    store8(&key + 1, 0x34);
+    var lo = 0;
+    var img = _wd_decode(_wd_png(3, 2, 0, 16, 0, &rows, 14, 0, 0, &key, 2, &lo), lo, "gray16 decodes");
+    if (img == 0) { return 0; }
+    assert_eq(chitra_image_width(img), 3, "gray16 width");
+    assert_eq(chitra_image_height(img), 2, "gray16 height");
+    assert_eq(chitra_image_channels(img), 4, "gray16: four channels");
+    assert_eq(chitra_image_source_depth(img), 16, "gray16 source depth");
+    assert_eq(chitra_image_source_color_type(img), 0, "gray16 source color type");
+    assert_eq(chitra_image_seen_iend(img), 1, "gray16 IEND");
+    _wd_px(img, 0, 0, 0, 0, 65535, "gray16: 0");
+    _wd_px(img, 1, 1, 1, 1, 65535, "gray16: 1 stays 1");
+    _wd_px(img, 2, 0x1234, 0x1234, 0x1234, 0, "gray16: the key is transparent, its value kept");
+    _wd_px(img, 3, 0x1235, 0x1235, 0x1235, 65535, "gray16: one off the key is opaque");
+    _wd_px(img, 4, 255, 255, 255, 65535, "gray16: 0x00FF");
+    _wd_px(img, 5, 65534, 65534, 65534, 65535, "gray16: 0xFFFE is not full");
+    return 0;
+}
+
+fn test_depth16_rgb_and_its_key() {
+    var v: i64[9];
+    v[0] = 1;
+    v[1] = 256;
+    v[2] = 65535;
+    v[3] = 0x0102;                       # the key
+    v[4] = 0x0304;
+    v[5] = 0x0506;
+    v[6] = 0x0102;                       # two samples of it only
+    v[7] = 0x0304;
+    v[8] = 0x0507;
+    var rows[19];
+    store8(&rows, 0);
+    _wd_be16(&rows + 1, &v, 9);
+    var key[6];
+    _wd_be16(&key, &v + 24, 3);
+    var lo = 0;
+    var img = _wd_decode(_wd_png(3, 1, 2, 16, 0, &rows, 19, 0, 0, &key, 6, &lo), lo, "rgb16 decodes");
+    if (img == 0) { return 0; }
+    _wd_px(img, 0, 1, 256, 65535, 65535, "rgb16: 1, 256, 65535");
+    _wd_px(img, 1, 0x0102, 0x0304, 0x0506, 0, "rgb16: the key");
+    _wd_px(img, 2, 0x0102, 0x0304, 0x0507, 65535, "rgb16: two of three is no key");
+    return 0;
+}
+
+fn test_depth16_with_alpha() {
+    var v: i64[8];
+    v[0] = 0xABCD;
+    v[1] = 0x0001;
+    v[2] = 0x8000;
+    v[3] = 0xFFFE;
+    v[4] = 0x0203;
+    v[5] = 0x7FFF;
+    v[6] = 0xFF00;
+    v[7] = 0x00FF;
+    var rows[17];
+    store8(&rows, 0);
+    _wd_be16(&rows + 1, &v, 8);
+    var lo = 0;
+    var img = _wd_decode(_wd_png(4, 1, 4, 16, 0, &rows, 17, 0, 0, 0, 0, &lo), lo, "gray+alpha 16 decodes");
+    if (img != 0) {
+        _wd_px(img, 0, 0xABCD, 0xABCD, 0xABCD, 1, "graya16: alpha 1 is not 0");
+        _wd_px(img, 1, 0x8000, 0x8000, 0x8000, 0xFFFE, "graya16: alpha 0xFFFE is not full");
+        _wd_px(img, 3, 0xFF00, 0xFF00, 0xFF00, 0x00FF, "graya16: bytes in their order");
+    }
+    img = _wd_decode(_wd_png(2, 1, 6, 16, 0, &rows, 17, 0, 0, 0, 0, &lo), lo, "rgba16 decodes");
+    if (img != 0) {
+        _wd_px(img, 0, 0xABCD, 0x0001, 0x8000, 0xFFFE, "rgba16: pixel 0");
+        _wd_px(img, 1, 0x0203, 0x7FFF, 0xFF00, 0x00FF, "rgba16: pixel 1");
+    }
+    return 0;
+}
+
+# The passes of § 8.2: where each begins, and its steps.
+var _wd_a7_x: i64[7] = { 0, 4, 0, 2, 0, 1, 0 };
+var _wd_a7_y: i64[7] = { 0, 0, 4, 0, 2, 0, 1 };
+var _wd_a7_dx: i64[7] = { 8, 8, 4, 4, 2, 2, 1 };
+var _wd_a7_dy: i64[7] = { 8, 8, 8, 4, 4, 2, 2 };
+
+# Adam7, 5 x 5 grayscale: sample = 1000 * y + x. Its passes are 1x1, 1x1, 2x1,
+# 1x2, 3x1, 2x3 and 5x2 pixels.
+fn test_depth16_interlaced() {
+    var rows[128];
+    var o = 0;
+    var p = 0;
+    var x = 0;
+    var y = 0;
+    while (p < 7) {
+        y = _wd_a7_y[p];
+        while (y < 5) {
+            store8(&rows + o, 0);
+            o = o + 1;
+            x = _wd_a7_x[p];
+            while (x < 5) {
+                store8(&rows + o, (1000 * y + x) >> 8);
+                store8(&rows + o + 1, (1000 * y + x) & 255);
+                o = o + 2;
+                x = x + _wd_a7_dx[p];
+            }
+            y = y + _wd_a7_dy[p];
+        }
+        p = p + 1;
+    }
+    assert_eq(o, 50 + 11, "Adam7 fixture: 25 samples and 11 filter bytes");
+    var lo = 0;
+    var img = _wd_decode(_wd_png(5, 5, 0, 16, 1, &rows, o, 0, 0, 0, 0, &lo), lo, "interlaced gray16 decodes");
+    if (img == 0) { return 0; }
+    var bad = 0;
+    var i = 0;
+    while (i < 25) {
+        if (load16(chitra_image_pixels(img) + i * 8) != 1000 * (i / 5) + i % 5) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "interlaced gray16: every sample in its place");
+    return 0;
+}
+
+# ---- every other depth: § 13.12, exactly ----------------------------
+fn test_shallower_depths_scale_exactly() {
+    var rows[8];
+    var lo = 0;
+    store8(&rows, 0);
+    store8(&rows + 1, 0x40);             # depth 1: 0, 1
+    var img = _wd_decode(_wd_png(2, 1, 0, 1, 0, &rows, 2, 0, 0, 0, 0, &lo), lo, "gray1 decodes");
+    if (img != 0) {
+        _wd_px(img, 0, 0, 0, 0, 65535, "gray1: 0");
+        _wd_px(img, 1, 65535, 65535, 65535, 65535, "gray1: 1 is full");
+        assert_eq(chitra_image_source_depth(img), 1, "gray1 source depth");
+    }
+    store8(&rows + 1, 0x1B);             # depth 2: 0, 1, 2, 3
+    img = _wd_decode(_wd_png(4, 1, 0, 2, 0, &rows, 2, 0, 0, 0, 0, &lo), lo, "gray2 decodes");
+    if (img != 0) {
+        _wd_px(img, 1, 21845, 21845, 21845, 65535, "gray2: 1 of 3");
+        _wd_px(img, 2, 43690, 43690, 43690, 65535, "gray2: 2 of 3");
+    }
+    store8(&rows + 1, 0x7F);             # depth 4: 7, 15
+    img = _wd_decode(_wd_png(2, 1, 0, 4, 0, &rows, 2, 0, 0, 0, 0, &lo), lo, "gray4 decodes");
+    if (img != 0) {
+        _wd_px(img, 0, 30583, 30583, 30583, 65535, "gray4: 7 of 15");
+        _wd_px(img, 1, 65535, 65535, 65535, 65535, "gray4: 15 of 15");
+    }
+    store8(&rows + 1, 1);                # depth 8, RGBA: 1, 128, 255, 254
+    store8(&rows + 2, 128);
+    store8(&rows + 3, 255);
+    store8(&rows + 4, 254);
+    img = _wd_decode(_wd_png(1, 1, 6, 8, 0, &rows, 5, 0, 0, 0, 0, &lo), lo, "rgba8 decodes");
+    if (img != 0) { _wd_px(img, 0, 257, 32896, 65535, 65278, "rgba8: v * 257"); }
+    var pal[6];
+    store8(&pal, 10);
+    store8(&pal + 1, 20);
+    store8(&pal + 2, 30);
+    store8(&pal + 3, 255);
+    store8(&pal + 4, 0);
+    store8(&pal + 5, 1);
+    var alpha[1];
+    store8(&alpha, 100);
+    store8(&rows + 1, 0);
+    store8(&rows + 2, 1);
+    img = _wd_decode(_wd_png(2, 1, 3, 8, 0, &rows, 3, &pal, 6, &alpha, 1, &lo), lo, "palette decodes");
+    if (img != 0) {
+        _wd_px(img, 0, 2570, 5140, 7710, 25700, "palette: entry 0 with its alpha");
+        _wd_px(img, 1, 65535, 0, 257, 65535, "palette: entry 1, opaque");
+    }
+    return 0;
+}
+
+# ---- what is refused ------------------------------------------------
+fn _wd_refused(b, lo, max, code, label): i64 {
+    var err = 0;
+    assert(chitra_png_decode_rgba16(0, b, lo, max, &err) == 0, label);
+    assert_eq(_wd_code(err), code, label);
+    return 0;
+}
+
+fn test_refusals() {
+    var rows[64];
+    var i = 0;
+    while (i < 64) {
+        store8(&rows + i, 0);
+        i = i + 1;
+    }
+    var lo = 0;
+    var b = _wd_png(3, 2, 0, 16, 0, &rows, 14, 0, 0, 0, 0, &lo);
+    var err = 0;
+    assert(chitra_png_decode_rgba16(0, b, lo, 48, &err) != 0, "3 x 2 fits a budget of 48 bytes");
+    _wd_refused(b, lo, 47, CHITRA_ERR_BUDGET, "...and not one of 47");
+    _wd_refused(b, lo, 0, CHITRA_ERR_BUDGET, "a budget of 0 is none");
+    _wd_refused(b, lo, 0 - 8, CHITRA_ERR_BUDGET, "nor is one below 0");
+    _wd_refused(b, lo - 20, _WD_BIG, CHITRA_ERR_TRUNCATED, "a file that is cut off");
+    store8(b + 45, load8(b + 45) ^ 1);
+    _wd_refused(b, lo, _WD_BIG, CHITRA_ERR_CRC, "a damaged chunk");
+    _wd_refused("GIF89a..........", 16, _WD_BIG, CHITRA_ERR_SIGNATURE, "a GIF is not at 16 bits");
+    _wd_refused("BM..............", 16, _WD_BIG, CHITRA_ERR_SIGNATURE, "nor is a BMP");
+    _wd_refused(b, 0, _WD_BIG, CHITRA_ERR_SIGNATURE, "no bytes at all");
+    b = _wd_png(1, 1, 3, 16, 0, &rows, 3, &rows, 3, 0, 0, &lo);
+    assert(chitra_png_decode(b, lo, &err) == 0, "a palette at depth 16 is illegal (Table 11.1)");
+    _wd_refused(b, lo, _WD_BIG, _wd_code(err), "...here too, with the same code");
+    b = _wd_png(3, 2, 0, 16, 0, &rows, 14, 0, 0, &rows, 6, &lo);
+    assert(chitra_png_decode(b, lo, &err) == 0, "a gray key of 6 bytes");
+    _wd_refused(b, lo, _WD_BIG, _wd_code(err), "...the same");
+    return 0;
+}
+
+# ---- the caller's Allocator -----------------------------------------
+# Hands out dirty blocks, counts those that live, and refuses the one that
+# `left` counts down to. State: +0 live, +8 left (below 0: never), +16 given.
+fn _wa_alloc(st, n): i64 {
+    if (load64(st + 8) == 0) { return 0; }
+    store64(st + 8, load64(st + 8) - 1);
+    var p = alloc(n);
+    var i = 0;
+    while (i < n) {
+        store8(p + i, 0xA5);
+        i = i + 1;
+    }
+    store64(st, load64(st) + 1);
+    store64(st + 16, load64(st + 16) + 1);
+    return p;
+}
+
+fn _wa_realloc(st, p, old, new): i64 { return 0; }
+
+fn _wa_free(st, p): i64 {
+    store64(st, load64(st) - 1);
+    return 0;
+}
+
+fn _wa_reset(st): i64 { return 0; }
+
+# Decodes at every step that memory may be refused at: how many steps there are.
+fn _wa_steps(b, lo, label): i64 {
+    var st = alloc(24);
+    var a = allocator_new(&_wa_alloc, &_wa_realloc, &_wa_free, &_wa_reset, st);
+    var ref = _wd_decode(b, lo, label);
+    var steps = 0;
+    var img = 0;
+    var err = 0;
+    var wrong = 0;
+    while (steps < 40 && img == 0) {
+        store64(st, 0);
+        store64(st + 8, steps);
+        img = chitra_png_decode_rgba16(a, b, lo, _WD_BIG, &err);
+        if (img == 0) {
+            if (_wd_code(err) != CHITRA_ERR_OOM) { wrong = wrong + 1; }
+            if (load64(st) != 0) { wrong = wrong + 1; }
+            steps = steps + 1;
+        }
+    }
+    assert_eq(wrong, 0, label);
+    assert_eq(load64(st), 2, label);     # the record and its pixels
+    var n = chitra_image_width(ref) * chitra_image_height(ref) * 8;
+    var i = 0;
+    while (i < n) {
+        if (load8(chitra_image_pixels(img) + i) != load8(chitra_image_pixels(ref) + i)) { wrong = wrong + 1; }
+        i = i + 1;
+    }
+    assert_eq(wrong, 0, label);
+    chitra_image_free(img);
+    assert_eq(load64(st), 0, label);
+    return steps;
+}
+
+fn test_allocator() {
+    var rows[64];
+    var i = 0;
+    while (i < 64) {
+        store8(&rows + i, (i * 37) & 255);
+        i = i + 1;
+    }
+    store8(&rows, 0);
+    store8(&rows + 7, 0);
+    var lo = 0;
+    var deep = _wa_steps(_wd_png(3, 2, 0, 16, 0, &rows, 14, 0, 0, 0, 0, &lo), lo, "gray16 through an Allocator");
+    var flat = _wa_steps(_wd_png(6, 2, 0, 8, 0, &rows, 14, 0, 0, 0, 0, &lo), lo, "gray8 through an Allocator");
+    assert(deep >= 3, "gray16: refused at several steps");
+    assert_eq(flat, deep + 1, "a shallower file goes through an 8-bit buffer as well");
+    return 0;
+}
+
+fn main(): i64 {
+    test_depth16_gray_and_its_key();
+    test_depth16_rgb_and_its_key();
+    test_depth16_with_alpha();
+    test_depth16_interlaced();
+    test_shallower_depths_scale_exactly();
+    test_refusals();
+    test_allocator();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

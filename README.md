@@ -1,6 +1,6 @@
 # chitra
 
-Version: 1.4.2
+Version: 1.5.0
 
 **chitra** (चित्र — Sanskrit: *image / picture*) is a pure-Cyrius CPU
 raster image decoder, a sibling AGNOS package in the mould of `sakshi` /
@@ -27,6 +27,7 @@ fn chitra_image_decode(src, len, err_out): i64
 fn chitra_image_decode_budget(src, len, max_bytes, err_out): i64
 fn chitra_image_decode_budget_via(a, src, len, max_bytes, err_out): i64     # 1.4.0
 fn chitra_jpeg_decode_cmyk(a, src, len, max_bytes, err_out): i64            # 1.4.0
+fn chitra_png_decode_rgba16(a, src, len, max_bytes, err_out): i64           # 1.5.0
 ```
 
 One entry point sniffs the signature — PNG magic, then JPEG SOI, then BMP
@@ -54,6 +55,12 @@ never frees — which a long-running service cannot live with.
 samples** (YCCK converted exactly as libjpeg converts it), with the same
 allocator-and-budget shape; turning them into RGB is a colour-management
 decision chitra leaves to the caller ([ADR 0014](docs/adr/0014-cmyk-samples-not-colours.md)).
+
+`chitra_png_decode_rgba16` (1.5.0) returns a PNG at **16 bits per channel**, for
+data rather than pictures — heights, masks, light. Every other entry rescales a
+16-bit PNG to 8 bits, which keeps one value in 257. Its pixels are eight bytes:
+R, G, B, A, each a little-endian u16. Shallower PNGs decode too, scaled exactly;
+the budget is on `w * h * 8` ([ADR 0016](docs/adr/0016-a-png-at-sixteen-bits.md)).
 
 The one place that uniformity costs something: an **animated** GIF returns its
 first frame, with no indication that more existed. If frame 1 is a background
@@ -135,8 +142,8 @@ deliberately — is in [`CHANGELOG.md`](CHANGELOG.md).
 ## Stability
 
 **The public API and ABI are frozen as of 1.0.0.** The
-[31 names](docs/development/public-surface.md) — twelve decode entry points
-(two added in 1.4.0, which is what made it a minor), four signature
+[32 names](docs/development/public-surface.md) — thirteen decode entry points
+(two added in 1.4.0 and one in 1.5.0, which is what made them minors), four signature
 predicates, eight `ChitraImage` accessors, six error-API functions and
 `chitra_version` — plus the `ChitraImage` record (append-only: 64 bytes since
 1.4.0) and 16-byte `ChitraErr` layouts and the `ChitraErrCode` numeric values,

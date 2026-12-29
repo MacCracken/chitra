@@ -21,7 +21,8 @@
 # ChitraImage — the public decode result (64 bytes since 1.4.0; 56 before).
 #   +0:  width       (i64 — pixels)
 #   +8:  height      (i64 — pixels)
-#   +16: pixels      (ptr — owned RGBA8, width*height*4 bytes)
+#   +16: pixels      (ptr — owned RGBA8, width*height*4 bytes; from
+#                    chitra_png_decode_rgba16, 1.5.0, width*height*8)
 #   +24: channels    (i64 — always 4)
 #   +32: seen_iend   (i64 — 1 if the stream ended the way its format says it
 #                    should; 0 if chitra decoded it anyway. See the accessor.)
@@ -83,7 +84,8 @@ fn chitra_image_seen_iend(img): i64 { return load64(img + _CHITRA_IMAGE_SEEN_IEN
 fn chitra_image_source_color_type(img): i64 { return load64(img + _CHITRA_IMAGE_SRC_CTYPE_OFFSET); }
 # Bits per sample in the SOURCE, before normalization to RGBA8 (0.9.0).
 #
-# The output is always 8 bits per channel, so a caller had no way to learn that
+# The output is 8 bits per channel (but for chitra_png_decode_rgba16, 1.5.0, the
+# higher-precision path this field was for), so a caller had no way to learn that
 # precision was discarded — a depth-16 PNG and a depth-8 one were
 # indistinguishable in the result, and § 13.13 rescaling is lossy by
 # construction. That gap was worth closing before the surface froze: adding a
@@ -192,5 +194,5 @@ fn chitra_image_free(img): i64 {
 # ================================================================
 # @public
 fn chitra_version(): i64 {
-    return 10402;
+    return 10500;
 }

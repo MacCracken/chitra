@@ -14,7 +14,7 @@ concatenated source in and calls the decode functions directly.
 
 Cyrius has no opaque-handle facility and no stable cross-bundle symbol
 ABI. Records are plain byte buffers; field access is `load64`/`store64`
-at a constant byte offset (`src/png.cyr:37-41` declares the offsets as
+at a constant byte offset (`src/png.cyr:38-42` declares the offsets as
 `IMAGE_*_OFFSET` constants). When mabda reads a decoded image it reads
 those same offsets, and when a decode fails it maps the returned
 `ChitraErr` onto its own `GPU_ERR_IMAGE_DECODE`. There is no translation
@@ -25,8 +25,8 @@ consumer boundary:
 
 - **`ChitraErr`** — `src/error.cyr:9-11`: a 16-byte record, `+0` code,
   `+8` detail pointer. Returned by-pointer through the `err_out` slot of
-  `chitra_png_decode` (`src/png.cyr:110`).
-- **`ChitraImage`** — `src/png.cyr:21-45`: the decode result. As of
+  `chitra_png_decode` (`src/png.cyr:112`).
+- **`ChitraImage`** — `src/png.cyr:21-46`: the decode result. As of
   0.2.1 it is 48 bytes: `width@0`, `height@8`, `pixels@16` (owned RGBA8),
   `channels@24` (always 4), `seen_iend@32`, `src_ctype@40` — and 56 since
   0.9.0 appended `src_depth@48` under rule (b) below.
@@ -50,7 +50,7 @@ offsets its own `GpuErr` already uses.
 (b) **`ChitraImage` fields are append-only.** The 0.1.x quartet —
 `width@0`, `height@8`, `pixels@16`, `channels@24` — keeps those offsets
 forever. 0.2.0 added `seen_iend@32` and `src_ctype@40` strictly at the
-end and bumped `CHITRA_IMAGE_SIZE` from 32 to 48 (`src/png.cyr:45`, 56 since 0.9.0, 64 since 1.4.0);
+end and bumped `CHITRA_IMAGE_SIZE` from 32 to 48 (`src/png.cyr:46`, 56 since 0.9.0, 64 since 1.4.0);
 existing accessors and mabda's reads were untouched. Any future field
 appends at the next free offset and bumps the size constant. **No field
 ever reorders, shrinks, or is repurposed within a major version.**

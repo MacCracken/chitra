@@ -174,7 +174,8 @@ directly:
   GIF it is `0x300 | min_code_size`; for `chitra_jpeg_decode_cmyk` it is
   `0x104`, `0x144` or `0x164` (1.4.0 — see above)
 - `chitra_image_source_depth(img)` — **bits per channel in the source**
-  (0.9.0). The output is always 8 bits per channel, so without this a
+  (0.9.0). The output is 8 bits per channel (16 from
+  `chitra_png_decode_rgba16`, 1.5.0 — see below), so without this a
   depth-16 PNG and a depth-8 one are indistinguishable in the result even
   though § 13.13 rescaling discarded precision. It is the IHDR depth for
   PNG (1/2/4/8/16), `8` for baseline JPEG and for GIF palette entries, and
@@ -218,8 +219,8 @@ for `chitra_image_decode` / `chitra_png_decode` / `chitra_jpeg_decode` /
 `chitra_bmp_decode` / `chitra_gif_decode` when you need the error.
 
 `chitra_image_free(img)` frees an image that came from
-`chitra_image_decode_budget_via` or `chitra_jpeg_decode_cmyk` with a caller
-`Allocator`; for every other image it is the no-op it always was — the
+`chitra_image_decode_budget_via`, `chitra_jpeg_decode_cmyk` or
+`chitra_png_decode_rgba16` with a caller `Allocator`; for every other image it is the no-op it always was — the
 stdlib `alloc` is a bump allocator with no per-block free — see
 [architecture note 003](../architecture/003-bump-allocator-no-free.md).
 
@@ -233,8 +234,23 @@ Adobe's inverted convention: 255 = no ink) or `0x164` (Adobe YCCK, converted).
 An uncalibrated preview of an Adobe file is `R = C·K/255` (and so on); the
 accurate conversion is the file's ICC profile, which chitra does not read.
 
+**A PNG with 16 bits per channel** is rescaled to 8 by every RGBA8 entry, which
+is right for a picture and wrong for data in one: a height map keeps 256 of its
+65,536 steps. `chitra_png_decode_rgba16(a, src, len, max_bytes, err_out)` (1.5.0)
+keeps them all. Its pixels are **eight bytes each** — R, G, B, A, little-endian
+u16, 65535 being full:
+
+```
+var img = chitra_png_decode_rgba16(a, bytes, n, 268435456, &err);
+var red = load16(chitra_image_pixels(img) + 8 * (y * w + x));
+```
+
+A PNG of any other depth, or with a palette, decodes too and is scaled exactly;
+`chitra_image_source_depth` says what the file had. Anything that is no PNG is
+`CHITRA_ERR_SIGNATURE`. `max_bytes` bounds the output, `w * h * 8`.
+
 You can probe the linked version at runtime with `chitra_version()`,
-which returns `10400` for 1.4.0 (`major*10000 + minor*100 + patch`).
+which returns `10500` for 1.5.0 (`major*10000 + minor*100 + patch`).
 `make version-check` gates that literal against `VERSION`, so it cannot
 drift silently again.
 

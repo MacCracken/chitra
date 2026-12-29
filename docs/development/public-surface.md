@@ -67,8 +67,9 @@ a promise:
 
 ## FROZEN
 
-The 31 names covered by the promise above — 29 at 1.0.0, and two decode entry
-points added by 1.4.0 (a minor: additive, nothing renamed or re-laid-out).
+The 32 names covered by the promise above — 29 at 1.0.0, two decode entry
+points added by 1.4.0 and one by 1.5.0 (minors: additive, nothing renamed or
+re-laid-out).
 
 ### Decode entry points
 
@@ -79,6 +80,7 @@ chitra_bmp_decode                chitra_bmp_decode_rgba8
 chitra_gif_decode                chitra_gif_decode_rgba8
 chitra_image_decode              chitra_image_decode_budget
 chitra_image_decode_budget_via   chitra_jpeg_decode_cmyk
+chitra_png_decode_rgba16
 ```
 
 `chitra_image_decode_budget_via(a, src, len, max_bytes, err_out)` (1.4.0,
@@ -88,6 +90,10 @@ with every allocation from the stdlib `Allocator` `a` (0 = the global one).
 [ADR 0014](../adr/0014-cmyk-samples-not-colours.md)) returns a 4-component
 JPEG's C, M, Y, K samples — the one entry whose `ChitraImage` pixels are not
 RGBA; `source_color_type` is `0x104` / `0x144` / `0x164` for it.
+`chitra_png_decode_rgba16(a, src, len, max_bytes, err_out)` (1.5.0,
+[ADR 0016](../adr/0016-a-png-at-sixteen-bits.md)) returns a PNG at 16 bits per
+channel — the one entry whose pixels are 8 bytes each: R, G, B, A as
+little-endian u16. `max_bytes` bounds `w * h * 8`.
 
 ### Signature predicates
 
@@ -167,7 +173,9 @@ Recorded because they decide what a rename actually costs:
 - **jalwa** — four: `chitra_image_decode`,
   `chitra_image_{width,height,pixels}`.
 
-All five stay inside the FROZEN block. The 1.4.0 additions were asked for by a
-sixth, **selah** (screenshots and annotation; its Rust → Cyrius port), which
+All five stay inside the FROZEN block. The 1.5.0 addition was asked for by
+**hada** (game textures; it reads height maps), which calls
+`chitra_image_decode_budget_via` and `chitra_image_free` today. The 1.4.0
+additions were asked for by a sixth, **selah** (screenshots and annotation; its Rust → Cyrius port), which
 calls `chitra_image_decode_budget` and `chitra_image_free` today and is the
 first consumer of both new names.

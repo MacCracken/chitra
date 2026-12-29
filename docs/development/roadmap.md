@@ -1,14 +1,14 @@
 # chitra — Roadmap
 
-> **Last Updated**: 2026-11-14 (1.4.0)
+> **Last Updated**: 2026-12-29 (1.5.0)
 >
 > **Forward only.** What ships next, in what order, against what gates. What
 > already shipped is in [`../../CHANGELOG.md`](../../CHANGELOG.md), one entry
 > per release; volatile state (version, sizes, counts) is in
 > [`state.md`](state.md). Neither is repeated here.
 >
-> **Where things stand**: the public surface is frozen at 1.0.0 — 31 names
-> since 1.4.0 (29 at the freeze) in [`public-surface.md`](public-surface.md)
+> **Where things stand**: the public surface is frozen at 1.0.0 — 32 names
+> since 1.5.0 (29 at the freeze) in [`public-surface.md`](public-surface.md)
 > plus both record layouts, gated by `scripts/check-surface.sh`. PNG, JPEG
 > (baseline and progressive, the full T.81 § A.2 scan model, CMYK samples
 > through their own entry), BMP and GIF (first frame) are feature-complete for
@@ -30,7 +30,7 @@
 Every release runs the closeout pass in [`CLAUDE.md`](../../CLAUDE.md#closeout-pass-before-every-minormajor-bump);
 the ones below name only what is specific to them.
 
-## 1.4.x — maintenance
+## 1.5.x — maintenance
 
 Patch-sized, independent, any order.
 
