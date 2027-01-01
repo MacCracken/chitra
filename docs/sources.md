@@ -297,6 +297,23 @@ whole crate. The full guard-to-source mapping is in
   `src/png_filter.cyr` (IDAT inflate call + ratio cap).
   <https://www.rfc-editor.org/rfc/rfc1951>
 
+## ICO and CUR (1.6.0)
+
+- **Raymond Chen, *The evolution of the ICO file format*** (The Old New Thing,
+  October 2010): [1, the directory, the doubled
+  height and the mask](https://devblogs.microsoft.com/oldnewthing/20101018-00/?p=12513),
+  [2, colour: `BI_RGB`, and `BI_BITFIELDS` at 16 and 32 bpp](https://devblogs.microsoft.com/oldnewthing/20101019-00/?p=12503),
+  [3, alpha at 32 bpp, and all zeros meaning none](https://devblogs.microsoft.com/oldnewthing/20101021-00/?p=12483),
+  [4, PNG](https://devblogs.microsoft.com/oldnewthing/20101022-00/?p=12473).
+  Consumed by `src/ico.cyr` and the `icon` arms of `src/bmp.cyr`.
+- **ImageMagick 7.1.2, `coders/icon.c`** — an implementation reference: its bound of
+  1,024 pictures (`MaxIcons`), which is chitra's too, and where it does not follow
+  the format ([ADR 0017](adr/0017-ico-and-cur.md) has the bytes).
+- **Chromium, headless** — the reference in practice for what ImageMagick does not
+  read: 16 bpp, longer headers, an unused alpha byte, masks that end early.
+- **Rust's `image` 0.25, `codecs/ico/decoder.rs`** — read for how it chooses and what
+  it refuses; not run.
+
 ## See also
 
 - [`proposals/jpeg-baseline-decoder.md`](proposals/jpeg-baseline-decoder.md) — JPEG implementation plan (math summary with inline refs)

@@ -25,7 +25,7 @@ consumer boundary:
 
 - **`ChitraErr`** — `src/error.cyr:9-11`: a 16-byte record, `+0` code,
   `+8` detail pointer. Returned by-pointer through the `err_out` slot of
-  `chitra_png_decode` (`src/png.cyr:112`).
+  `chitra_png_decode` (`src/png.cyr:115`).
 - **`ChitraImage`** — `src/png.cyr:21-46`: the decode result. As of
   0.2.1 it is 48 bytes: `width@0`, `height@8`, `pixels@16` (owned RGBA8),
   `channels@24` (always 4), `seen_iend@32`, `src_ctype@40` — and 56 since
@@ -42,7 +42,7 @@ contract, with two specific rules.**
 
 (a) **`ChitraErr` is a fixed 16-byte record deliberately
 layout-compatible with mabda's `GpuErr`** — `+0` code, `+8` detail
-pointer (layout: `ChitraErr`, `src/error.cyr:9-11`; `chitra_err_new` at `:123`). The shared
+pointer (layout: `ChitraErr`, `src/error.cyr:9-11`; `chitra_err_new` at `:128`). The shared
 shape means a chitra decode failure maps onto `GPU_ERR_IMAGE_DECODE`
 with zero translation: mabda reads the code and detail pointer at the
 offsets its own `GpuErr` already uses.

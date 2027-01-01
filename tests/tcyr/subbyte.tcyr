@@ -761,7 +761,7 @@ fn main() {
     test_pal4_trns();
     test_reject_rgb_depth4();
     test_reject_subbyte_palette_index_past_plte();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

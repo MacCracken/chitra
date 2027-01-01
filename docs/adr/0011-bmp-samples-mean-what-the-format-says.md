@@ -55,6 +55,9 @@ refuses for an undeclared JPEG colour space.
   decodes opaque; a consumer that knows its source abused the byte can read it
   from the file itself. CLAUDE.md's BMP hardening rule 9 and the reference
   re-verify in the closeout pass are amended accordingly.
+  ⭐ *Amended 1.6.0*: inside an ICO or a CUR the fourth byte **is** alpha, because
+  that format says so ([ADR 0017](0017-ico-and-cur.md)). A BMP file is as decided
+  here.
 - **Neutral** — `source_depth` is unchanged (it reports the stored width, not
   the widening method).
 

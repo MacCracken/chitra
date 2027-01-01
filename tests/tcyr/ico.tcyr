@@ -1,0 +1,1386 @@
+# tests/tcyr/ico.tcyr — 1.6.0, ADR 0017: ICO and CUR.
+#
+#   - chitra_ico_count: the directory has to bear the weak magic out;
+#   - chitra_ico_entry: size and depth from the picture's own header, never from
+#     the directory, and a cursor's hotspot;
+#   - where a picture ends: where the next one begins, whatever size the directory
+#     gives it, and an entry that is refused takes nothing from the others;
+#   - chitra_ico_decode_at: one picture, at 1, 4, 8, 16, 24 and 32 bpp and as
+#     PNG, its mask, its budget and its caller's Allocator;
+#   - the router: the largest, and of two that size the deeper one;
+#   - what a directory may say that is not so, and what an icon may not hold.
+#
+# Every file is made here, byte by byte, and every expected number is written
+# out from the format: none is taken from a run. The out-of-tree oracles are
+# ImageMagick, and headless Chromium where ImageMagick does not follow the format
+# (ADR 0017 lists where), on 963 generated pictures; and ImageMagick again on
+# the 35 pictures of 12 icons and cursors that were found on the machine.
+#
+# ⚠ Checked to fail against 1.5.0: the whole suite (the entries did not exist).
+include "src/lib.cyr"
+include "lib/assert.cyr"
+
+var _IC_BIG = 1073741824;
+
+fn _ic_16(p, v): i64 {
+    store8(p, v & 255);
+    store8(p + 1, (v >> 8) & 255);
+    return 0;
+}
+
+fn _ic_32(p, v): i64 {
+    store8(p, v & 255);
+    store8(p + 1, (v >> 8) & 255);
+    store8(p + 2, (v >> 16) & 255);
+    store8(p + 3, (v >> 24) & 255);
+    return 0;
+}
+
+fn _ic_be32(p, v): i64 {
+    store8(p, (v >> 24) & 255);
+    store8(p + 1, (v >> 16) & 255);
+    store8(p + 2, (v >> 8) & 255);
+    store8(p + 3, v & 255);
+    return 0;
+}
+
+fn _ic_hexval(c): i64 {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    return c - 87;
+}
+
+# The bytes that `s` spells in hex, at p. Blanks are skipped. Returns how many.
+fn _ic_hex(p, s: cstring): i64 {
+    var i = 0;
+    var o = 0;
+    while (load8(s + i) != 0) {
+        if (load8(s + i) == 32) { i = i + 1; }
+        else {
+            store8(p + o, _ic_hexval(load8(s + i)) * 16 + _ic_hexval(load8(s + i + 1)));
+            o = o + 1;
+            i = i + 2;
+        }
+    }
+    return o;
+}
+
+# A zeroed buffer of n bytes: the global allocator's memory is zeroed already.
+fn _ic_buf(n): i64 { return alloc(n); }
+
+# The head of a directory: kind 1 (icon) or 2 (cursor), n pictures.
+fn _ic_head(b, kind, n): i64 {
+    _ic_16(b, 0);
+    _ic_16(b + 2, kind);
+    _ic_16(b + 4, n);
+    return 6 + 16 * n;
+}
+
+# Entry i: where its picture lies, and nothing else.
+fn _ic_span(b, i, off, size): i64 {
+    _ic_32(b + 6 + i * 16 + 8, size);
+    _ic_32(b + 6 + i * 16 + 12, off);
+    return 0;
+}
+
+# A BITMAPINFOHEADER (or `hdr` bytes that begin with one) for a picture of w x h
+# and its mask. Returns its length.
+fn _ic_dib(p, hdr, w, h, bpp, comp, used): i64 {
+    _ic_32(p, hdr);
+    _ic_32(p + 4, w);
+    _ic_32(p + 8, h * 2);
+    _ic_16(p + 12, 1);
+    _ic_16(p + 14, bpp);
+    _ic_32(p + 16, comp);
+    _ic_32(p + 32, used);
+    return hdr;
+}
+
+# An icon (or cursor) of ONE picture: a DIB of w x h whose bytes behind the
+# header are spelled by `rest`.
+fn _ic_one(kind, hdr, w, h, bpp, comp, used, rest: cstring, len_out): i64 {
+    var b = _ic_buf(512);
+    var o = _ic_head(b, kind, 1);
+    var n = _ic_dib(b + o, hdr, w, h, bpp, comp, used);
+    n = n + _ic_hex(b + o + n, rest);
+    _ic_span(b, 0, o, n);
+    store64(len_out, o + n);
+    return b;
+}
+
+# A chunk at p; `type` is a 4-byte text. Returns its size.
+fn _ic_chunk(p, type: cstring, data, n): i64 {
+    _ic_be32(p, n);
+    var i = 0;
+    while (i < 4) {
+        store8(p + 4 + i, load8(type + i));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < n) {
+        store8(p + 8 + i, load8(data + i));
+        i = i + 1;
+    }
+    _ic_be32(p + 8 + n, crc32(p + 4, n + 4));
+    return 12 + n;
+}
+
+# A PNG of w x h at p, every sample byte `v`. Returns its length.
+fn _ic_png(p, w, h, ct, depth, v): i64 {
+    crc32_init_table();
+    var ch = 1;
+    if (ct == 2) { ch = 3; }
+    if (ct == 6) { ch = 4; }
+    var rowb = (w * ch * depth + 7) / 8 + 1;
+    var rows = alloc(rowb * h);
+    var i = 0;
+    while (i < rowb * h) {
+        if (i % rowb != 0) { store8(rows + i, v); }
+        i = i + 1;
+    }
+    var z = alloc(rowb * h * 2 + 4096);
+    var zl = zlib_compress(rows, rowb * h, z, rowb * h * 2 + 4096);
+    store64(p, 727905341920923785);      # 89 50 4E 47 0D 0A 1A 0A
+    var hd[16];
+    _ic_be32(&hd, w);
+    _ic_be32(&hd + 4, h);
+    store8(&hd + 8, depth);
+    store8(&hd + 9, ct);
+    store8(&hd + 10, 0);
+    store8(&hd + 11, 0);
+    store8(&hd + 12, 0);
+    var o = 8 + _ic_chunk(p + 8, "IHDR", &hd, 13);
+    o = o + _ic_chunk(p + o, "IDAT", z, zl);
+    return o + _ic_chunk(p + o, "IEND", z, 0);
+}
+
+fn _ic_code(err): i64 {
+    if (err == 0) { return 0; }
+    return chitra_err_code(err);
+}
+
+fn _ic_at(b, lo, i, label): i64 {
+    var err = 0;
+    var img = chitra_ico_decode_at(0, b, lo, i, _IC_BIG, &err);
+    assert(img != 0, label);
+    assert_eq(_ic_code(err), 0, label);
+    return img;
+}
+
+fn _ic_refused(b, lo, i, code, label): i64 {
+    var err = 0;
+    assert(chitra_ico_decode_at(0, b, lo, i, _IC_BIG, &err) == 0, label);
+    assert_eq(_ic_code(err), code, label);
+    return 0;
+}
+
+# The pixels of img are what `want` spells in hex: r g b a, row by row from the top.
+fn _ic_pixels(img, want: cstring, label): i64 {
+    if (img == 0) { return 0; }
+    var w = alloc(strlen(want) + 8);
+    var n = _ic_hex(w, want);
+    assert_eq(chitra_image_width(img) * chitra_image_height(img) * 4, n, label);
+    var bad = 0;
+    var i = 0;
+    while (i < n) {
+        if (load8(chitra_image_pixels(img) + i) != load8(w + i)) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, label);
+    return 0;
+}
+
+# ---- which bytes are an icon at all ---------------------------------
+fn test_the_directory_bears_the_magic_out() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 1, 1, 24, 0, 0, "03020100 00000000", &lo);
+    assert_eq(lo, 22 + 48, "the smallest icon here is 70 bytes");
+    assert_eq(chitra_ico_count(b, lo), 1, "an icon of one picture");
+    assert_eq(chitra_ico_count(b, 26), 1, "cut behind the DIB header's own length it is still one");
+    assert_eq(chitra_ico_count(b, 25), 0, "no picture begins in 25 bytes");
+    assert_eq(chitra_ico_count(b, 21), 0, "nor is there an entry in 21");
+    assert_eq(chitra_ico_count(b, 0), 0, "nor anything in 0");
+    _ic_16(b + 2, 2);
+    assert_eq(chitra_ico_count(b, lo), 1, "a cursor of one picture");
+    _ic_16(b + 2, 3);
+    assert_eq(chitra_ico_count(b, lo), 0, "there is no type 3");
+    _ic_16(b + 2, 0);
+    assert_eq(chitra_ico_count(b, lo), 0, "nor a type 0");
+    _ic_16(b + 2, 257);
+    assert_eq(chitra_ico_count(b, lo), 0, "nor a type 257: the second byte counts");
+    _ic_16(b + 2, 1);
+    _ic_16(b, 1);
+    assert_eq(chitra_ico_count(b, lo), 0, "the first two bytes are 0");
+    _ic_16(b, 256);
+    assert_eq(chitra_ico_count(b, lo), 0, "both of them");
+    _ic_16(b, 0);
+    _ic_16(b + 4, 0);
+    assert_eq(chitra_ico_count(b, lo), 0, "no pictures, no icon");
+    _ic_16(b + 4, 5);
+    assert_eq(chitra_ico_count(b, lo), 0, "five entries do not fit into 70 bytes");
+    _ic_16(b + 4, 1);
+    _ic_32(b + 18, 21);
+    assert_eq(chitra_ico_count(b, lo), 0, "a picture cannot begin in the directory");
+    _ic_span(b, 0, 14, 40);              # its own size field reads as the length of a header
+    assert_eq(chitra_ico_count(b, lo), 0, "...not even where the directory looks like one");
+    _ic_32(b + 18, 70);
+    assert_eq(chitra_ico_count(b, lo), 0, "nor at the end of the file");
+    _ic_32(b + 18, 4294967295);
+    assert_eq(chitra_ico_count(b, lo), 0, "nor four gigabytes on");
+    _ic_32(b + 18, 23);
+    assert_eq(chitra_ico_count(b, lo), 0, "nor where no header begins");
+    _ic_32(b + 18, 22);
+    _ic_32(b + 22, 12);
+    assert_eq(chitra_ico_count(b, lo), 0, "an OS/2 header is no icon's");
+    _ic_32(b + 22, 40);
+    assert_eq(chitra_ico_count(b, lo), 1, "and it was an icon all along");
+    return 0;
+}
+
+# The bound on the pictures is 1,024, and it takes only one that begins.
+fn test_how_many_pictures_there_may_be() {
+    var b = _ic_buf(6 + 1025 * 16 + 48);
+    var at = _ic_head(b, 1, 1024);
+    _ic_dib(b + at, 40, 1, 1, 24, 0, 0);
+    _ic_32(b + 6 + 1023 * 16 + 12, at);
+    _ic_32(b + 6 + 1023 * 16 + 8, 48);
+    var lo = at + 48;
+    assert_eq(chitra_ico_count(b, lo), 1024, "1,024 pictures, of which the last one begins");
+    assert_eq(chitra_ico_count(b, 6 + 1024 * 16), 0, "...and the directory alone is nothing");
+    var w = 0;
+    assert_eq(chitra_ico_entry(b, lo, 1023, &w, 0, 0, 0, 0), 1, "the last of them can be read");
+    assert_eq(w, 1, "...and is a pixel wide");
+    _ic_head(b, 1, 1025);
+    _ic_dib(b + at + 16, 40, 1, 1, 24, 0, 0);
+    _ic_span(b, 1024, at + 16, 48);
+    assert_eq(chitra_ico_count(b, lo + 16), 0, "1,025 are too many");
+    return 0;
+}
+
+fn test_the_other_formats_are_no_icon() {
+    var b = _ic_buf(64);
+    _ic_hex(b, "474946383961 0100010080 00000000000ffffff");
+    assert_eq(chitra_ico_count(b, 64), 0, "a GIF");
+    _ic_hex(b, "89504e470d0a1a0a");
+    assert_eq(chitra_ico_count(b, 64), 0, "a PNG");
+    _ic_hex(b, "424d00000000");
+    assert_eq(chitra_ico_count(b, 64), 0, "a BMP");
+    var err = 0;
+    var lo = 0;
+    b = _ic_one(1, 40, 1, 1, 24, 0, 0, "03020100 00000000", &lo);
+    assert(chitra_bmp_decode(b, lo, &err) == 0, "the BMP entry takes no icon");
+    assert_eq(_ic_code(err), CHITRA_ERR_SIGNATURE, "...for its magic");
+    assert(chitra_png_decode_rgba16(0, b, lo, _IC_BIG, &err) == 0, "nor does the 16-bit one");
+    assert_eq(_ic_code(err), CHITRA_ERR_SIGNATURE, "...as it takes PNGs only");
+    assert(chitra_jpeg_decode_cmyk(0, b, lo, _IC_BIG, &err) == 0, "nor the CMYK one");
+    assert_eq(_ic_code(err), CHITRA_ERR_SIGNATURE, "...as it takes JPEGs only");
+    _ic_16(b + 4, 0);
+    assert(chitra_image_decode(b, lo, &err) == 0, "the router refuses an empty directory");
+    assert_eq(_ic_code(err), CHITRA_ERR_SIGNATURE, "...as no format at all, which it was before 1.6.0");
+    assert(chitra_ico_decode_at(0, b, lo, 0, _IC_BIG, &err) == 0, "so does decode_at");
+    assert_eq(_ic_code(err), CHITRA_ERR_SIGNATURE, "...in the same words");
+    return 0;
+}
+
+# ---- size, depth and hotspot ----------------------------------------
+fn test_the_picture_says_its_size_not_the_directory() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 3, 2, 4, 0, 2, "00000000 00000000 00000000 00000000 00000000 00000000", &lo);
+    # LLVM's bugcatcher.ico: 0 bits per pixel in the directory, 4 in the picture.
+    store8(b + 6, 200);                  # width, height, colours
+    store8(b + 7, 1);
+    store8(b + 8, 16);
+    store8(b + 9, 255);                  # reserved: .NET writes 255 there
+    _ic_16(b + 10, 1);
+    _ic_16(b + 12, 32);
+    var w = 9;
+    var h = 9;
+    var d = 9;
+    var x = 9;
+    var y = 9;
+    assert_eq(chitra_ico_entry(b, lo, 0, &w, &h, &d, &x, &y), 1, "an icon's picture");
+    assert_eq(w, 3, "its width is the header's, not 200");
+    assert_eq(h, 2, "its height is half the header's, not 1");
+    assert_eq(d, 4, "its depth is the header's, not 32");
+    assert_eq(x, 0, "an icon has no hotspot: that is its planes");
+    assert_eq(y, 0, "...and its bits per pixel");
+    _ic_16(b + 2, 2);
+    _ic_16(b + 10, 513);
+    _ic_16(b + 12, 1027);
+    assert_eq(chitra_ico_entry(b, lo, 0, &w, &h, &d, &x, &y), 2, "the same as a cursor's");
+    assert_eq(x, 513, "hotspot x, both bytes, though it lies outside the picture");
+    assert_eq(y, 1027, "hotspot y");
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 2, "every out may be left out");
+    assert_eq(chitra_ico_entry(b, lo, 1, &w, &h, &d, &x, &y), 0, "there is no picture 1");
+    assert_eq(w + h + d + x + y, 0, "...and its outs are 0");
+    w = 9;
+    assert_eq(chitra_ico_entry(b, lo, 0 - 1, &w, 0, 0, 0, 0), 0, "nor a picture -1");
+    assert_eq(w, 0, "...and the out is 0");
+    _ic_refused(b, lo, 1, CHITRA_ERR_ICO_ENTRY, "decoding picture 1 of one");
+    _ic_refused(b, lo, 0 - 1, CHITRA_ERR_ICO_ENTRY, "decoding picture -1");
+    _ic_16(b + 36, 2);                   # bits per pixel 2
+    w = 9;
+    x = 9;
+    assert_eq(chitra_ico_entry(b, lo, 0, &w, &h, &d, &x, &y), 0, "a header that chitra refuses has no size");
+    assert_eq(w + x, 0, "...and no hotspot");
+    return 0;
+}
+
+# A number that is no entry's is refused before its entry is read, even where the
+# bytes there would do for one.
+fn test_numbers_beside_the_directory() {
+    var big = _ic_buf(65700);
+    var b = big + 16;
+    _ic_head(b, 1, 1);
+    _ic_span(b, 0, 38, 48);
+    _ic_dib(b + 38, 40, 1, 1, 24, 0, 0);
+    _ic_span(b, 1, 86, 52);              # entry 1 of 1, in a gap of the file
+    _ic_dib(b + 86, 40, 2, 1, 24, 0, 0);
+    _ic_16(b - 2, 56);                   # entry -1: its offset is the type and the count, 65537
+    _ic_dib(b + 65537, 40, 3, 1, 24, 0, 0);
+    var lo = 65537 + 64;
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 1, "entry 0 is there");
+    assert_eq(chitra_ico_entry(b, lo, 1, 0, 0, 0, 0, 0), 0, "entry 1 is not");
+    assert_eq(chitra_ico_entry(b, lo, 0 - 1, 0, 0, 0, 0, 0), 0, "nor is entry -1");
+    _ic_refused(b, lo, 1, CHITRA_ERR_ICO_ENTRY, "entry 1 by its number");
+    _ic_refused(b, lo, 0 - 1, CHITRA_ERR_ICO_ENTRY, "entry -1 by its number");
+    _ic_routed(b, lo, 1, 1, 0x218, "and the router does not find them");
+    _ic_16(b + 4, 2);
+    assert_eq(chitra_ico_entry(b, lo, 1, 0, 0, 0, 0, 0), 1, "with a count of 2, entry 1 is there as well");
+    return 0;
+}
+
+fn test_the_size_of_a_png() {
+    var b = _ic_buf(4096);
+    var o = _ic_head(b, 1, 3);
+    var n = _ic_png(b + o, 5, 3, 6, 16, 1);
+    _ic_span(b, 0, o, n);
+    var second = o + n;
+    var m = _ic_png(b + second, 7, 2, 0, 1, 255);
+    _ic_span(b, 1, second, m);
+    var third = second + m;
+    _ic_span(b, 2, third, 25);           # a PNG, and the file cut off within its IHDR
+    _ic_png(b + third, 1, 1, 0, 8, 0);
+    var lo = third + 25;
+    var w = 0;
+    var h = 0;
+    var d = 0;
+    assert_eq(chitra_ico_entry(b, lo, 0, &w, &h, &d, 0, 0), 1, "a PNG");
+    assert_eq(w, 5, "its width");
+    assert_eq(h, 3, "its height, which is not doubled");
+    assert_eq(d, 64, "16 bits in each of 4 channels");
+    assert_eq(chitra_ico_entry(b, lo, 1, &w, &h, &d, 0, 0), 1, "a second one");
+    assert_eq(w, 7, "its width");
+    assert_eq(d, 1, "one bit of gray");
+    assert_eq(chitra_ico_entry(b, lo, 2, &w, &h, &d, 0, 0), 0, "the third ends before its depth");
+    _ic_refused(b, lo, 2, CHITRA_ERR_TRUNCATED, "...and its decoder says so");
+    var img = _ic_at(b, lo, 1, "the second decodes");
+    if (img != 0) {
+        assert_eq(chitra_image_source_color_type(img), 0, "it is a gray PNG");
+        assert_eq(chitra_image_source_depth(img), 1, "of depth 1");
+        assert_eq(load32(chitra_image_pixels(img)), 4294967295, "and white");
+    }
+    store8(b + o + 12, 0x4A);            # the first chunk is JHDR
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "a first chunk that is no IHDR has no size");
+    store8(b + o + 12, 0x49);
+    store8(b + o + 25, 5);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor has a color type that does not exist");
+    store8(b + o + 25, 6);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 1, "as it was it has one");
+    store8(b + o + 24, 0);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor has one of no bits for a sample");
+    store8(b + o + 24, 16);
+    _ic_be32(b + o + 16, 65536);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor has a width above the cap");
+    _ic_be32(b + o + 16, 0);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor one of 0");
+    _ic_be32(b + o + 16, 5);
+    _ic_be32(b + o + 20, 65536);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor a height above the cap");
+    _ic_be32(b + o + 20, 0);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 0, "nor one of 0");
+    _ic_be32(b + o + 20, 65535);
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, &h, 0, 0, 0), 1, "65,535 is not above it");
+    assert_eq(h, 65535, "...and is what it says");
+    return 0;
+}
+
+# A DIB says in its header that its colours are not all there. A PNG does not, so
+# its chunks are asked: a file cut off in its largest picture gives the largest
+# that is whole. Cut off behind a whole chunk a PNG says nothing either: behind the
+# last IDAT it decodes, as chitra takes a PNG without an IEND, and in front of it
+# the decode is what finds out.
+fn test_a_png_that_is_cut_off() {
+    var b = _ic_buf(4096);
+    var o = _ic_head(b, 1, 2);
+    _ic_dib(b + o, 40, 1, 1, 24, 0, 0);
+    _ic_span(b, 0, o, 48);
+    var p = o + 48;
+    var n = _ic_png(b + p, 4, 4, 6, 8, 128);
+    _ic_span(b, 1, p, n);
+    var err = 0;
+    var bad = 0;
+    var cut = 8;
+    while (cut < n) {
+        if (cut != 33 && cut != n - 12) {
+            if (chitra_ico_entry(b, p + cut, 1, 0, 0, 0, 0, 0) != 0) { bad = bad + 1; }
+            if (chitra_ico_decode_at(0, b, p + cut, 1, _IC_BIG, &err) != 0) { bad = bad + 1; }
+            if (_ic_code(err) != CHITRA_ERR_TRUNCATED) { bad = bad + 1; }
+            var img = chitra_image_decode(b, p + cut, &err);
+            if (img == 0) { bad = bad + 1; }
+            else { if (chitra_image_width(img) != 1) { bad = bad + 1; } }
+        }
+        cut = cut + 1;
+    }
+    assert_eq(bad, 0, "a PNG cut at every byte has no size, and the router takes the picture beside it");
+    assert_eq(chitra_ico_entry(b, p + 33, 1, 0, 0, 0, 0, 0), 1, "cut behind its IHDR it has one");
+    _ic_refused(b, p + 33, 1, CHITRA_ERR_NO_IDAT, "...and no colours");
+    _ic_routed(b, p + n, 4, 4, 6, "whole, it is the largest");
+    var open = _ic_routed(b, p + n - 12, 4, 4, 6, "and without its IEND too");
+    if (open != 0) { assert_eq(chitra_image_seen_iend(open), 0, "...which is told"); }
+    return 0;
+}
+
+# ---- every depth, and its mask --------------------------------------
+# 3 x 2 each, rows from the bottom. The masks are 001 under the bottom row and
+# 100 under the top one: the last pixel and the first are transparent.
+fn test_palettes_and_masks() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 3, 2, 1, 0, 0,
+      "0a141e00 c8643200 a0000000 40000000 20000000 80000000", &lo);
+    var img = _ic_at(b, lo, 0, "1 bpp decodes");
+    _ic_pixels(img, "1e140a00 3264c8ff 1e140aff 3264c8ff 1e140aff 3264c800", "1 bpp: palette, rows and mask");
+    if (img != 0) {
+        assert_eq(chitra_image_source_color_type(img), 0x201, "1 bpp source color type");
+        assert_eq(chitra_image_source_depth(img), 8, "a palette's entries are bytes");
+        assert_eq(chitra_image_seen_iend(img), 1, "a DIB has no end to miss");
+        assert_eq(chitra_image_channels(img), 4, "four channels");
+    }
+    # 4 bpp, three colours declared; the padding nibble and bytes are not read
+    b = _ic_one(1, 40, 3, 2, 4, 0, 3,
+      "01020300 04050600 070809ff 21 0f ffff 01 2f ffff 20000000 80000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "4 bpp decodes"),
+      "03020100 060504ff 090807ff 090807ff 060504ff 03020100", "4 bpp: a short palette");
+    store8(b + 74, 0x31);                # the bottom row's first index is 3, of 3
+    _ic_refused(b, lo, 0, CHITRA_ERR_BMP_PALETTE, "an index beyond the palette is refused");
+    # 8 bpp, two colours
+    b = _ic_one(2, 40, 3, 2, 8, 0, 2,
+      "01020300 04050600 010001ff 000100ff 20000000 80000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "8 bpp decodes"),
+      "03020100 060504ff 030201ff 060504ff 030201ff 06050400", "8 bpp, in a cursor");
+    return 0;
+}
+
+fn test_direct_colours_and_masks() {
+    var lo = 0;
+    # 16 bpp is 5-5-5: 7C00 red, 03E0 green, 001F blue, 7FFF white, 0C63 is 3 of 31
+    # in each channel, which is 24.7 of 255. The top bit is not read.
+    var b = _ic_one(1, 40, 3, 2, 16, 0, 0,
+      "007c e003 1f00 0000 ff7f 630c ffff 0000 20000000 80000000", &lo);
+    var img = _ic_at(b, lo, 0, "16 bpp decodes");
+    _ic_pixels(img, "ffffff00 191919ff ffffffff ff0000ff 00ff00ff 0000ff00", "16 bpp: 5-5-5, rounded");
+    if (img != 0) { assert_eq(chitra_image_source_depth(img), 5, "16 bpp: five bits each"); }
+    # 24 bpp, blue first, rows of 9 bytes padded to 12
+    b = _ic_one(1, 40, 3, 2, 24, 0, 0,
+      "010203 040506 070809 ffffff 111213 141516 171819 ffffff 20000000 80000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "24 bpp decodes"),
+      "13121100 161514ff 191817ff 030201ff 060504ff 09080700", "24 bpp");
+    return 0;
+}
+
+# The mask's rows are as wide as they need to be, in steps of 32 pixels, and the
+# colours under a set bit are kept (Windows XORs them with the screen).
+fn test_a_mask_wider_than_a_word() {
+    var b = _ic_buf(512);
+    var o = _ic_head(b, 2, 1);
+    _ic_dib(b + o, 40, 33, 2, 1, 0, 0);
+    _ic_hex(b + o + 40, "00000000 ffffff00");
+    var x = b + o + 48;
+    _ic_hex(x, "ffffffff 80ffffff 00000000 00ffffff");             # bottom white, top black
+    _ic_hex(x + 16, "00000001 80ffffff 7ffffffe 00ffffff");
+    _ic_span(b, 0, o, 48 + 32);
+    var lo = o + 80;
+    var img = _ic_at(b, lo, 0, "33 pixels wide");
+    if (img == 0) { return 0; }
+    var p = chitra_image_pixels(img);
+    assert_eq(load32(p), 4278190080, "top left: black, opaque");
+    assert_eq(load32(p + 4), 0, "beside it: black, transparent");
+    assert_eq(load32(p + 30 * 4), 0, "column 30 as well");
+    assert_eq(load32(p + 31 * 4), 4278190080, "column 31 is opaque");
+    assert_eq(load32(p + 32 * 4), 4278190080, "column 32 lies in the mask's second word");
+    assert_eq(load32(p + 33 * 4), 4294967295, "bottom left: white, opaque");
+    assert_eq(load32(p + 33 * 4 + 31 * 4), 16777215, "column 31: transparent, and still white");
+    assert_eq(load32(p + 33 * 4 + 32 * 4), 16777215, "column 32 too, from the second word");
+    return 0;
+}
+
+# ---- 32 bpp: alpha, or the mask -------------------------------------
+fn test_32_bpp_has_alpha() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 2, 2, 32, 0, 0,
+      "01020300 04050680 11121301 141516ff c0000000 c0000000", &lo);
+    var img = _ic_at(b, lo, 0, "32 bpp decodes");
+    _ic_pixels(img, "13121101 161514ff 03020100 06050480", "the fourth byte is alpha, the mask not asked");
+    if (img != 0) { assert_eq(chitra_image_source_color_type(img), 0x220, "32 bpp source color type"); }
+    _ic_pixels(_ic_at(b, lo - 8, 0, "no mask, and alpha"), "13121101 161514ff 03020100 06050480",
+      "a mask that is not there is not missed");
+    # One byte of alpha in the whole picture is enough to make all of it alpha.
+    b = _ic_one(1, 40, 2, 2, 32, 0, 0, "01020300 04050601 11121300 14151600 00000000 00000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "a single alpha of 1"), "13121100 16151400 03020100 06050401", "alpha it is");
+    # All of them 0: the writer left the byte alone, and the mask is the word.
+    b = _ic_one(1, 40, 2, 2, 32, 0, 0, "01020300 04050600 11121300 14151600 40000000 80000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "no alpha at all"), "13121100 161514ff 030201ff 06050400", "the mask's transparency");
+    return 0;
+}
+
+# ffmpeg writes masks that are too short (93 bytes of 96 for 24 x 24). A row that
+# is not all there is opaque, as Chromium has it, and seen_iend says so. The
+# picture is the file's last here, and ends with it.
+fn test_a_mask_that_ends_early() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 2, 2, 24, 0, 0, "010203 040506 0000 111213 141516 0000 c0000000 c0000000", &lo);
+    var img = _ic_at(b, lo, 0, "a whole mask");
+    _ic_pixels(img, "13121100 16151400 03020100 06050400", "every pixel transparent");
+    if (img != 0) { assert_eq(chitra_image_seen_iend(img), 1, "nothing is missing"); }
+    lo = lo - 8;                         # behind the colours
+    img = _ic_at(b, lo + 7, 0, "a mask without its last byte");
+    _ic_pixels(img, "131211ff 161514ff 03020100 06050400", "the top row, which is the last, has no mask");
+    if (img != 0) { assert_eq(chitra_image_seen_iend(img), 0, "the file ended early"); }
+    _ic_pixels(_ic_at(b, lo + 3, 0, "three bytes of mask"), "131211ff 161514ff 030201ff 060504ff", "no row at all");
+    img = _ic_at(b, lo, 0, "no mask");
+    _ic_pixels(img, "131211ff 161514ff 030201ff 060504ff", "opaque");
+    if (img != 0) { assert_eq(chitra_image_seen_iend(img), 0, "and early again"); }
+    assert_eq(chitra_ico_entry(b, lo, 0, 0, 0, 0, 0, 0), 1, "it has a size");
+    _ic_refused(b, lo - 1, 0, CHITRA_ERR_TRUNCATED, "the colours have to be there, all of them");
+    assert_eq(chitra_ico_entry(b, lo - 1, 0, 0, 0, 0, 0, 0), 0, "without them it has no size either");
+    # 32 bpp: with alpha the mask is not missed, without any it is
+    b = _ic_one(1, 40, 2, 1, 32, 0, 0, "01020300 04050607", &lo);
+    img = _ic_at(b, lo, 0, "alpha and no mask");
+    if (img != 0) { assert_eq(chitra_image_seen_iend(img), 1, "nothing that shows is missing"); }
+    store8(b + 22 + 47, 0);
+    img = _ic_at(b, lo, 0, "neither");
+    _ic_pixels(img, "030201ff 060504ff", "opaque, not invisible");
+    if (img != 0) { assert_eq(chitra_image_seen_iend(img), 0, "and something is missing"); }
+    return 0;
+}
+
+# ADR 0011 stands: in a BMP file the same byte is not alpha.
+fn test_the_same_picture_in_a_bmp_file_is_opaque() {
+    var b = _ic_buf(128);
+    _ic_hex(b, "424d 46000000 0000 0000 36000000");
+    _ic_dib(b + 14, 40, 2, 1, 32, 0, 0); # a height of 2: no mask in a file
+    _ic_hex(b + 54, "01020300 04050680 11121301 141516ff");
+    var err = 0;
+    _ic_pixels(chitra_image_decode(b, 70, &err), "131211ff 161514ff 030201ff 060504ff", "32 bpp in a file");
+    return 0;
+}
+
+fn test_rows_from_the_top() {
+    var lo = 0;
+    var b = _ic_one(1, 40, 2, 2, 24, 0, 0,
+      "010203 040506 0000 111213 141516 0000 40000000 80000000", &lo);
+    _ic_32(b + 30, 4294967292);          # a height of -4
+    _ic_pixels(_ic_at(b, lo, 0, "a negative height"), "030201ff 06050400 13121100 161514ff",
+      "the colours from the top, and the mask with them");
+    _ic_32(b + 30, 4294967293);
+    _ic_refused(b, lo, 0, CHITRA_ERR_BMP_HEADER, "a height of -3 is no colours and mask");
+    return 0;
+}
+
+# ---- declared channels ----------------------------------------------
+fn test_declared_channels() {
+    var lo = 0;
+    # 5-6-5 behind a 40-byte header: F800 red, 07E0 green; the mask decides
+    var b = _ic_one(1, 40, 2, 1, 16, 3, 0, "00f80000 e0070000 1f000000 00f8 e007 40000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "5-6-5"), "ff0000ff 00ff0000", "5-6-5 and a mask");
+    # A V5 header that declares R, G, B, A in byte order, and its alpha
+    var v5 = _ic_one(1, 124, 2, 1, 32, 3, 0, "01020380 04050600 c0000000", &lo);
+    _ic_hex(v5 + 22 + 40, "ff000000 00ff0000 0000ff00 000000ff");
+    _ic_pixels(_ic_at(v5, lo, 0, "V5, declared"), "01020380 04050600", "declared alpha is read, and the mask is not");
+    _ic_hex(v5 + 22 + 52, "00000000");   # no alpha mask: the fourth byte means nothing
+    _ic_pixels(_ic_at(v5, lo, 0, "V5, no alpha declared"), "01020300 04050600", "...without one the mask decides");
+    # Under BI_RGB a V5 header's masks are not valid, and are not read (ADR 0011).
+    v5 = _ic_one(1, 124, 2, 1, 32, 0, 0, "01020380 04050600 c0000000", &lo);
+    _ic_hex(v5 + 22 + 40, "ff000000 00ff0000 0000ff00 00000000");
+    _ic_pixels(_ic_at(v5, lo, 0, "V5, BI_RGB"), "03020180 06050400", "blue first, and alpha last");
+    return 0;
+}
+
+# The headers between 40 and 124 bytes, each with its own masks: red lies lowest, so
+# that the defaults, blue first, would show. 2 x 1, and the second pixel's bit of
+# the mask is set.
+fn test_the_longer_headers() {
+    var lo = 0;
+    var b = _ic_one(1, 52, 2, 1, 32, 3, 0, "01020380 04050600 40000000", &lo);
+    _ic_hex(b + 22 + 40, "ff000000 00ff0000 0000ff00");
+    _ic_pixels(_ic_at(b, lo, 0, "a 52-byte header"), "010203ff 04050600", "it has no alpha: the mask decides");
+    b = _ic_one(1, 56, 2, 1, 32, 3, 0, "01020380 04050600 40000000", &lo);
+    _ic_hex(b + 22 + 40, "ff000000 00ff0000 0000ff00 000000ff");
+    _ic_pixels(_ic_at(b, lo, 0, "a 56-byte header"), "01020380 04050600", "it has one");
+    _ic_hex(b + 22 + 16, "06");
+    _ic_pixels(_ic_at(b, lo, 0, "BI_ALPHABITFIELDS, 56 bytes"), "01020380 04050600", "...under either compression");
+    b = _ic_one(2, 108, 2, 1, 32, 3, 0, "01020380 04050600 40000000", &lo);
+    _ic_hex(b + 22 + 40, "ff000000 00ff0000 0000ff00 000000ff");
+    _ic_pixels(_ic_at(b, lo, 0, "a 108-byte header"), "01020380 04050600", "so has this one, a cursor's");
+    # Without declared channels the longer headers are a 40-byte one and a gap.
+    b = _ic_one(1, 52, 2, 1, 24, 0, 0, "010203 040506 0000 40000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "52 bytes, 24 bpp"), "030201ff 06050400", "the colours lie behind it");
+    b = _ic_one(1, 56, 2, 1, 24, 0, 0, "010203 040506 0000 40000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "56 bytes, 24 bpp"), "030201ff 06050400", "...behind this one");
+    b = _ic_one(1, 108, 2, 1, 24, 0, 0, "010203 040506 0000 40000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "108 bytes, 24 bpp"), "030201ff 06050400", "...and behind this one");
+    return 0;
+}
+
+# What may lie between a 40-byte header and the colours.
+fn test_what_lies_before_the_colours() {
+    var lo = 0;
+    # BI_ALPHABITFIELDS: four masks, and the fourth is alpha
+    var b = _ic_one(1, 40, 2, 1, 32, 6, 0,
+      "ff000000 00ff0000 0000ff00 000000ff 01020380 04050600 c0000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "four masks"), "01020380 04050600", "the colours lie behind all four");
+    _ic_hex(b + 22 + 40 + 12, "00000000");
+    _ic_pixels(_ic_at(b, lo, 0, "the fourth of them 0"), "01020300 04050600", "no alpha: the mask decides");
+    # 24 and 32 bpp with an optional colour table, which is for devices of few colours
+    b = _ic_one(1, 40, 2, 1, 24, 0, 2, "a1a2a300 b1b2b300 010203 040506 0000 40000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "24 bpp and a colour table"), "030201ff 06050400", "the table is no pixels");
+    b = _ic_one(1, 40, 2, 1, 32, 0, 1, "a1a2a300 01020300 04050607 00000000", &lo);
+    _ic_pixels(_ic_at(b, lo, 0, "32 bpp and one"), "03020100 06050407", "...nor here");
+    return 0;
+}
+
+# ---- what an icon may not hold --------------------------------------
+fn _ic_bad_dib(hdr, w, hh, planes, bpp, comp, code, label): i64 {
+    var lo = 0;
+    var b = _ic_one(1, 40, 1, 1, 8, 0, 0, "", &lo);
+    b = _ic_buf(4096);
+    var o = _ic_head(b, 1, 1);
+    _ic_dib(b + o, hdr, w, 0, bpp, comp, 0);
+    _ic_32(b + o + 8, hh);
+    _ic_16(b + o + 12, planes);
+    _ic_span(b, 0, o, 4096 - o);
+    _ic_refused(b, 4096, 0, code, label);
+    var err = 0;
+    assert(chitra_image_decode(b, 4096, &err) == 0, label);
+    assert_eq(_ic_code(err), code, label);
+    return 0;
+}
+
+fn test_what_an_icon_may_not_hold() {
+    var lo = 0;
+    _ic_bad_dib(40, 4, 3, 1, 8, 0, CHITRA_ERR_BMP_HEADER, "an odd height is no colours and mask");
+    _ic_bad_dib(40, 4, 0, 1, 8, 0, CHITRA_ERR_DIMENSIONS, "no height");
+    _ic_bad_dib(40, 0, 8, 1, 8, 0, CHITRA_ERR_DIMENSIONS, "no width");
+    _ic_bad_dib(40, 4, 8, 1, 2, 0, CHITRA_ERR_BMP_DEPTH, "2 bits per pixel");
+    _ic_bad_dib(40, 4, 8, 0, 8, 0, CHITRA_ERR_BMP_HEADER, "no planes");
+    _ic_bad_dib(40, 4, 8, 1, 8, 1, CHITRA_ERR_BMP_COMPRESSION, "RLE8: nobody could say where the mask is");
+    _ic_bad_dib(40, 4, 8, 1, 4, 2, CHITRA_ERR_BMP_COMPRESSION, "RLE4");
+    _ic_bad_dib(40, 4, 8, 1, 24, 4, CHITRA_ERR_BMP_COMPRESSION, "a JPEG inside the DIB");
+    _ic_bad_dib(40, 4, 8, 1, 24, 5, CHITRA_ERR_BMP_COMPRESSION, "a PNG inside the DIB: one level, never more");
+    _ic_bad_dib(40, 65536, 8, 1, 8, 0, CHITRA_ERR_DIMENSIONS, "a side above the cap");
+    # Beside a good picture, so that the file is an icon: what its second entry
+    # holds goes to the BMP parser and no further.
+    var b = _ic_buf(1024);
+    var o = _ic_head(b, 1, 2);
+    _ic_dib(b + o, 40, 1, 1, 24, 0, 0);
+    _ic_span(b, 0, o, 48);
+    var at = o + 48;
+    _ic_span(b, 1, at, 1024 - at);
+    _ic_dib(b + at, 12, 1, 1, 24, 0, 0);
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "an OS/2 1.x header");
+    _ic_32(b + at, 64);
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "an OS/2 2.x header");
+    _ic_hex(b + at, "ffd8ffe000104a464946");
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "a JPEG");
+    _ic_hex(b + at, "474946383961");
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "a GIF");
+    _ic_hex(b + at, "424d46000000000000003600000028000000");
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "a whole BMP file, with its file header");
+    var inner = _ic_one(1, 40, 1, 1, 24, 0, 0, "03020100 00000000", &lo);
+    memcpy(b + at, inner, lo);
+    _ic_refused(b, 1024, 1, CHITRA_ERR_BMP_HEADER, "an icon in an icon: one level, never more");
+    _ic_at(b, 1024, 0, "and the good one is as good as before");
+    return 0;
+}
+
+# ---- what a directory may say that is not so ------------------------
+# Four pictures of 1 x 1, 24 bpp, 48 bytes each: blue is the picture's number.
+fn _ic_four(len_out): i64 {
+    var b = _ic_buf(1024);
+    var o = _ic_head(b, 1, 4);
+    var i = 0;
+    while (i < 4) {
+        _ic_dib(b + o + i * 48, 40, 1, 1, 24, 0, 0);
+        store8(b + o + i * 48 + 40, i);
+        _ic_span(b, i, o + i * 48, 48);
+        i = i + 1;
+    }
+    store64(len_out, o + 4 * 48);
+    return b;
+}
+
+fn test_where_a_picture_may_begin() {
+    var lo = 0;
+    var b = _ic_four(&lo);
+    assert_eq(lo, 70 + 192, "four entries, four pictures, side by side");
+    _ic_pixels(_ic_at(b, lo, 0, "right behind the directory"), "000000ff", "picture 0");
+    _ic_pixels(_ic_at(b, lo, 3, "and at the end of the file"), "000003ff", "picture 3");
+    _ic_span(b, 0, 69, 48);
+    _ic_refused(b, lo, 0, CHITRA_ERR_ICO_ENTRY, "a picture that begins in the directory's last byte");
+    _ic_span(b, 0, 0, 48);
+    _ic_refused(b, lo, 0, CHITRA_ERR_ICO_ENTRY, "...or in its first");
+    _ic_span(b, 0, 70, 48);
+    _ic_span(b, 3, lo - 1, 1);
+    _ic_refused(b, lo, 3, CHITRA_ERR_TRUNCATED, "one that begins with the file's last byte");
+    _ic_span(b, 3, lo, 48);
+    _ic_refused(b, lo, 3, CHITRA_ERR_TRUNCATED, "one that begins where the file ends");
+    _ic_span(b, 3, 4294967295, 4294967295);
+    _ic_refused(b, lo, 3, CHITRA_ERR_TRUNCATED, "one that is four gigabytes away");
+    assert_eq(chitra_ico_entry(b, lo, 3, 0, 0, 0, 0, 0), 0, "...which has no size either");
+
+    # The directory's order is not the file's: 3 lies right before 2.
+    _ic_span(b, 2, 70 + 144, 48);
+    _ic_span(b, 3, 70 + 96, 48);
+    _ic_pixels(_ic_at(b, lo, 3, "before an earlier picture"), "000002ff", "picture 3");
+    _ic_pixels(_ic_at(b, lo, 2, "behind a later one"), "000003ff", "picture 2");
+
+    # Two entries for one picture: the first has it, whatever their sizes say.
+    _ic_span(b, 2, 70 + 48, 48);
+    _ic_refused(b, lo, 2, CHITRA_ERR_ICO_ENTRY, "the picture of an earlier entry");
+    assert_eq(chitra_ico_entry(b, lo, 2, 0, 0, 0, 0, 0), 0, "...has no size here");
+    _ic_pixels(_ic_at(b, lo, 1, "the earlier one keeps it"), "000001ff", "picture 1");
+    _ic_span(b, 1, 70 + 48, 3);
+    _ic_pixels(_ic_at(b, lo, 1, "the earlier one, of 3 bytes"), "000001ff", "picture 1");
+    _ic_refused(b, lo, 2, CHITRA_ERR_ICO_ENTRY, "...and not the later one, though its size is right");
+    return 0;
+}
+
+# Three pictures with something between them and behind the last, and a first entry
+# that a test may point anywhere. Entry 1 is a DIB of 2 x 2, 2 a PNG of 3 x 1, 3 a
+# DIB of 3 x 2, the largest.
+fn _ic_mixed(b): i64 {
+    var o = _ic_head(b, 1, 4);
+    _ic_dib(b + o, 40, 2, 2, 24, 0, 0);
+    var n = 40 + _ic_hex(b + o + 40, "010203 040506 0000 111213 141516 0000 40000000 80000000");
+    _ic_span(b, 1, o, n);
+    o = o + n + _ic_hex(b + o + n, "ffffff");
+    n = _ic_png(b + o, 3, 1, 0, 8, 200);
+    _ic_span(b, 2, o, n);
+    o = o + n + _ic_hex(b + o + n, "ffffffffff");
+    _ic_dib(b + o, 40, 3, 2, 24, 0, 0);
+    n = 40 + _ic_hex(b + o + 40, "010203 040506 070809 ffffff 111213 141516 171819 ffffff 20000000 80000000");
+    _ic_span(b, 3, o, n);
+    return o + n + _ic_hex(b + o + n, "ffffffffffffff");
+}
+
+fn _ic_mixed_is(b, lo, i, label): i64 {
+    var img = _ic_at(b, lo, i, label);
+    if (img == 0) { return 0; }
+    if (i == 1) { _ic_pixels(img, "13121100 161514ff 030201ff 06050400", label); }
+    if (i == 2) { _ic_pixels(img, "c8c8c8ff c8c8c8ff c8c8c8ff", label); }
+    if (i == 3) { _ic_pixels(img, "13121100 161514ff 191817ff 030201ff 060504ff 09080700", label); }
+    assert_eq(chitra_image_seen_iend(img), 1, label);
+    assert_eq(chitra_ico_entry(b, lo, i, 0, 0, 0, 0, 0), 1, label);
+    return 0;
+}
+
+# The size in bytes is the directory's word for what the picture says itself. Of
+# files with such sizes Chromium shows the same picture as with the right ones, and
+# ImageMagick does for a DIB, if the size does not lead far past the file's end.
+fn test_the_size_field_is_not_read() {
+    var b = _ic_buf(1024);
+    var lo = _ic_mixed(b);
+    var sizes: i64[10];
+    sizes[0] = 0;
+    sizes[1] = 1;
+    sizes[2] = 39;
+    sizes[3] = 59;
+    sizes[4] = 63;
+    sizes[5] = 65;                       # one more than picture 1 has
+    sizes[6] = 68;                       # into the one behind it
+    sizes[7] = 300;                      # over all of it
+    sizes[8] = lo;
+    sizes[9] = 4294967295;
+    var i = 0;
+    while (i < 10) {
+        _ic_32(b + 6 + 16 + 8, sizes[i]);
+        _ic_32(b + 6 + 32 + 8, sizes[i]);
+        _ic_32(b + 6 + 48 + 8, sizes[i]);
+        _ic_mixed_is(b, lo, 1, "a DIB of any size field");
+        _ic_mixed_is(b, lo, 2, "a PNG of any size field");
+        _ic_mixed_is(b, lo, 3, "the last picture of any size field");
+        _ic_routed(b, lo, 3, 2, 0x218, "and the router takes the largest");
+        i = i + 1;
+    }
+    return 0;
+}
+
+# An entry that is refused is refused alone. Here it points at every byte of the file
+# in turn, as the first entry and as the last, with no size and with all the file's.
+# Returns how much of that is not so: entry e is refused for what is where it
+# points, and the three others from entry `other` on are the images in `refs`.
+fn _ic_stray(b, lo, e, at, size, other, refs: *i64): i64 {
+    _ic_span(b, e, at, size);
+    var code = CHITRA_ERR_BMP_HEADER;    # nothing begins there
+    if (at < 70) { code = CHITRA_ERR_ICO_ENTRY; }
+    if (at > lo - 4) { code = CHITRA_ERR_TRUNCATED; }
+    var i = 0;
+    while (i < 3) {                      # or not enough bytes before the next picture
+        var gap = load32(b + 6 + (other + i) * 16 + 12) - at;
+        if (gap > 0 && gap < 4 && at >= 70) { code = CHITRA_ERR_TRUNCATED; }
+        i = i + 1;
+    }
+    var err = 0;
+    var bad = 0;
+    if (chitra_ico_decode_at(0, b, lo, e, _IC_BIG, &err) != 0) { bad = bad + 1; }
+    if (_ic_code(err) != code) { bad = bad + 1; }
+    if (chitra_ico_entry(b, lo, e, 0, 0, 0, 0, 0) != 0) { bad = bad + 1; }
+    i = 0;
+    while (i < 4) {
+        var img = 0;
+        var ref = refs[2];               # the router's: the last and largest
+        if (i < 3) {
+            ref = refs[i];
+            img = chitra_ico_decode_at(0, b, lo, other + i, _IC_BIG, &err);
+        } else { img = chitra_image_decode(b, lo, &err); }
+        if (img == 0) { bad = bad + 1; }
+        else {
+            var n = chitra_image_width(ref) * chitra_image_height(ref) * 4;
+            if (chitra_image_width(img) * chitra_image_height(img) * 4 != n) { bad = bad + 1; }
+            elif (memeq(chitra_image_pixels(img), chitra_image_pixels(ref), n) == 0) { bad = bad + 1; }
+            if (chitra_image_seen_iend(img) != 1) { bad = bad + 1; }
+        }
+        i = i + 1;
+    }
+    return bad;
+}
+
+fn test_an_entry_that_is_refused_is_refused_alone() {
+    var b = _ic_buf(1024);
+    var lo = _ic_mixed(b);
+    var refs: i64[3];
+    var o: i64[3];
+    var i = 0;
+    while (i < 3) {
+        _ic_mixed_is(b, lo, i + 1, "before entry 0 points anywhere");
+        refs[i] = _ic_at(b, lo, i + 1, "a picture to compare with");
+        o[i] = load32(b + 6 + (i + 1) * 16 + 12);
+        i = i + 1;
+    }
+    var last = _ic_buf(1024);            # the same with the stray entry behind the others
+    memcpy(last, b, lo);
+    memcpy(last + 6, b + 6 + 16, 48);
+    var bad = 0;
+    var at = 0;
+    while (at < lo + 3) {
+        if (at != o[0] && at != o[1] && at != o[2]) {
+            bad = bad + _ic_stray(b, lo, 0, at, 0, 1, &refs) + _ic_stray(b, lo, 0, at, lo - at, 1, &refs);
+            bad = bad + _ic_stray(last, lo, 3, at, 0, 0, &refs) + _ic_stray(last, lo, 3, at, lo - at, 0, &refs);
+        }
+        at = at + 1;
+    }
+    assert_eq(bad, 0, "a stray entry is refused for what it is, and the others are as they were");
+    # Between them: refused over the first picture, it must not stand in the way of the
+    # ones behind it either.
+    var mid = _ic_buf(1024);
+    memcpy(mid, b, lo);
+    memcpy(mid + 6, b + 6 + 16, 16);
+    _ic_span(mid, 1, o[0] + 10, lo - o[0] - 10);
+    _ic_refused(mid, lo, 1, CHITRA_ERR_BMP_HEADER, "from inside the first picture to the end of the file");
+    _ic_pixels(_ic_at(mid, lo, 0, "the one before it"), "13121100 161514ff 030201ff 06050400", "the first picture");
+    _ic_mixed_is(mid, lo, 2, "the one behind it");
+    _ic_mixed_is(mid, lo, 3, "and the last");
+    _ic_routed(mid, lo, 3, 2, 0x218, "which the router takes");
+    # Pointing at a picture it has it, and the later entry for it has not.
+    _ic_span(b, 0, o[1], 0);
+    _ic_pixels(_ic_at(b, lo, 0, "the PNG through entry 0"), "c8c8c8ff c8c8c8ff c8c8c8ff", "is the PNG");
+    _ic_refused(b, lo, 2, CHITRA_ERR_ICO_ENTRY, "...and entry 2 came later");
+    return 0;
+}
+
+# No two pictures share a byte, or a small file could order any amount of work: one
+# that begins inside another ends it there, in whatever order the directory has them.
+fn test_a_picture_inside_another() {
+    var b = _ic_buf(1024);
+    var o = _ic_head(b, 1, 2);
+    _ic_dib(b + o, 40, 8, 8, 24, 0, 0);  # 40 + 192 + 32 bytes
+    var lo = o + 264;
+    var first = 0;
+    while (first < 2) {
+        var at = o + 40 + 48;
+        _ic_span(b, first, o, 264);
+        _ic_span(b, 1 - first, at, 48);
+        _ic_dib(b + at, 40, 1, 1, 24, 0, 0);
+        _ic_at(b, lo, 1 - first, "a picture among another's colours");
+        _ic_refused(b, lo, first, CHITRA_ERR_TRUNCATED, "...which are not all there then");
+        assert_eq(chitra_ico_entry(b, lo, first, 0, 0, 0, 0, 0), 0, "...so that it has no size");
+        _ic_routed(b, lo, 1, 1, 0x218, "and the router takes the one that is whole");
+        _ic_32(b + at, 41);              # 41 bytes are no header: nothing begins there
+        _ic_at(b, lo, first, "the same, and nothing begins there");
+        _ic_32(b + at, 0);
+        at = o + 40 + 192 + 8;           # behind two of the mask's eight rows
+        _ic_span(b, 1 - first, at, 24);
+        _ic_32(b + at, 40);
+        var img = _ic_at(b, lo, first, "one that begins in its mask");
+        if (img != 0) { assert_eq(chitra_image_seen_iend(img), 0, "...leaves it short of six rows"); }
+        _ic_32(b + at, 0);
+        first = first + 1;
+    }
+    # 1,024 entries over one picture are one picture.
+    b = _ic_buf(6 + 1024 * 16 + 4096);
+    o = _ic_head(b, 1, 1024);
+    var n = _ic_png(b + o, 64, 64, 6, 8, 9);
+    var i = 0;
+    while (i < 1024) {
+        _ic_span(b, i, o, n);
+        i = i + 1;
+    }
+    var got = 0;
+    i = 0;
+    while (i < 1024) {
+        got = got + chitra_ico_entry(b, o + n, i, 0, 0, 0, 0, 0);
+        i = i + 1;
+    }
+    assert_eq(got, 1, "1,024 entries for one PNG are one picture");
+    _ic_refused(b, o + n, 1023, CHITRA_ERR_ICO_ENTRY, "and the last of them is refused");
+    return 0;
+}
+
+# The file cut off at every length: never a colour from bytes that are not there,
+# and never "no such format" once a picture has begun. Cut off in its mask, 4 bytes
+# here, a picture decodes and says that something is missing.
+fn test_cut_off() {
+    var lo = 0;
+    var b = _ic_four(&lo);
+    var err = 0;
+    var n = 0;
+    var bad = 0;
+    var i = 0;
+    while (n < lo) {
+        i = 0;
+        while (i < 4) {
+            var img = chitra_ico_decode_at(0, b, n, i, _IC_BIG, &err);
+            var end = 70 + (i + 1) * 48;
+            if (n >= end - 4) {
+                if (img == 0) { bad = bad + 1; }
+                else { if (chitra_image_seen_iend(img) != (n >= end)) { bad = bad + 1; } }
+            } else {
+                if (img != 0) { bad = bad + 1; }
+                if (n < 74) { if (_ic_code(err) != CHITRA_ERR_SIGNATURE) { bad = bad + 1; } }
+                else { if (_ic_code(err) != CHITRA_ERR_TRUNCATED) { bad = bad + 1; } }
+            }
+            i = i + 1;
+        }
+        n = n + 1;
+    }
+    assert_eq(bad, 0, "four pictures, cut at every byte");
+    assert(chitra_image_decode(b, 100, &err) == 0, "the router, cut within the first picture");
+    assert_eq(_ic_code(err), CHITRA_ERR_TRUNCATED, "...says that it is cut off");
+    _ic_pixels(chitra_image_decode(b, 70 + 48, &err), "000000ff", "...and takes a picture that is whole");
+    return 0;
+}
+
+# The same files with their last byte on the last byte of a page, and nothing
+# mapped behind it: one byte read past `len` ends this program with a fault.
+fn _ic_edge(page, b, lo, step, label): i64 {
+    var n = 0;
+    var err = 0;
+    var got = 0;
+    while (n <= lo) {
+        var p = page + 65536 - n;
+        memcpy(p, b, n);
+        if (chitra_ico_count(p, n) > 0) { got = got + 1; }
+        chitra_ico_entry(p, n, 0, 0, 0, 0, 0, 0);
+        if (chitra_image_decode(p, n, &err) != 0) { got = got + 1; }
+        chitra_ico_decode_at(0, p, n, 1, _IC_BIG, &err);
+        n = n + step;
+    }
+    assert(got > 1, label);
+    return 0;
+}
+
+fn test_nothing_is_read_past_the_end() {
+    # mmap 128 KB, private and anonymous, and take the second half away again.
+    var page = syscall(9, 0, 131072, 3, 34, 0 - 1, 0);
+    assert(page > 0, "two pieces of memory");
+    assert_eq(syscall(11, page + 65536, 65536), 0, "and only the first stays");
+    var lo = 0;
+    _ic_edge(page, _ic_four(&lo), lo, 1, "four DIBs at the edge of a page");
+    var b = _ic_one(1, 40, 3, 2, 4, 0, 3,
+      "01020300 04050600 070809ff 210fffff 012fffff 20000000 80000000", &lo);
+    _ic_edge(page, b, lo, 1, "a palette");
+    b = _ic_one(1, 40, 2, 2, 32, 0, 0, "01020300 04050600 11121300 14151600 40000000 80000000", &lo);
+    _ic_edge(page, b, lo, 1, "no alpha, and a mask");
+    b = _ic_one(1, 40, 2, 1, 16, 3, 0, "00f80000 e0070000 1f000000 00f8 e007 40000000", &lo);
+    _ic_edge(page, b, lo, 1, "masks behind the header");
+    b = _ic_one(1, 124, 2, 1, 32, 0, 0, "01020380 04050600 c0000000", &lo);
+    _ic_edge(page, b, lo, 1, "a V5 header");
+    b = _ic_buf(4096);
+    var o = _ic_head(b, 1, 1);
+    var n = _ic_png(b + o, 6, 4, 6, 8, 77);
+    _ic_span(b, 0, o, n);
+    _ic_edge(page, b, o + n, 1, "a PNG");
+    # A directory that is longer than the file says it is.
+    b = _ic_four(&lo);
+    n = 0;
+    while (n < 6 + 64) {
+        memcpy(page + 65536 - n, b, n);
+        assert_eq(chitra_ico_count(page + 65536 - n, n), 0, "a directory that is cut off");
+        n = n + 1;
+    }
+    return 0;
+}
+
+# ---- which picture the router takes ---------------------------------
+# An icon of 16-, 24- and 32-bpp pictures, all black and opaque. `sizes` holds w,
+# h, bpp for each of n.
+fn _ic_many(sizes: *i64, n, len_out): i64 {
+    var b = _ic_buf(65536);
+    var o = _ic_head(b, 1, n);
+    var i = 0;
+    while (i < n) {
+        var w = sizes[i * 3];
+        var h = sizes[i * 3 + 1];
+        var bpp = sizes[i * 3 + 2];
+        _ic_dib(b + o, 40, w, h, bpp, 0, 0);
+        var sz = 40 + (((w * bpp + 31) / 32) + ((w + 31) / 32)) * 4 * h;
+        _ic_span(b, i, o, sz);
+        o = o + sz;
+        i = i + 1;
+    }
+    store64(len_out, o);
+    return b;
+}
+
+fn _ic_routed(b, lo, w, h, ctype, label): i64 {
+    var err = 0;
+    var img = chitra_image_decode(b, lo, &err);
+    assert(img != 0, label);
+    if (img == 0) { return 0; }
+    assert_eq(chitra_image_width(img), w, label);
+    assert_eq(chitra_image_height(img), h, label);
+    assert_eq(chitra_image_source_color_type(img), ctype, label);
+    return img;
+}
+
+fn test_the_router_takes_the_largest() {
+    var s: i64[12];
+    var lo = 0;
+    s[0] = 16;
+    s[1] = 16;
+    s[2] = 32;
+    s[3] = 20;
+    s[4] = 20;
+    s[5] = 24;
+    s[6] = 30;
+    s[7] = 10;
+    s[8] = 32;
+    s[9] = 20;
+    s[10] = 20;
+    s[11] = 16;
+    var b = _ic_many(&s, 3, &lo);
+    # the directory's own sizes say otherwise, and are not asked
+    store8(b + 6, 0);
+    store8(b + 7, 0);
+    _ic_routed(b, lo, 20, 20, 0x218, "400 pixels, not the widest and not the deepest");
+    s[8] = 24;
+    s[6] = 20;
+    s[7] = 20;
+    s[5] = 16;
+    b = _ic_many(&s, 4, &lo);
+    _ic_routed(b, lo, 20, 20, 0x218, "of three of 20 x 20 the deepest, which is the second");
+    s[5] = 24;
+    s[8] = 16;
+    b = _ic_many(&s, 4, &lo);
+    _ic_routed(b, lo, 20, 20, 0x218, "...or the first");
+    # Two alike: the first. Its one pixel tells them apart.
+    s[0] = 1;
+    s[1] = 1;
+    s[2] = 24;
+    s[3] = 1;
+    s[4] = 1;
+    s[5] = 24;
+    b = _ic_many(&s, 2, &lo);
+    store8(b + 38 + 40, 7);
+    store8(b + 38 + 48 + 40, 9);
+    _ic_pixels(_ic_routed(b, lo, 1, 1, 0x218, "two alike"), "000007ff", "the first of them");
+    return 0;
+}
+
+fn test_the_router_and_broken_pictures() {
+    var s: i64[6];
+    var lo = 0;
+    s[0] = 8;
+    s[1] = 8;
+    s[2] = 24;
+    s[3] = 32;
+    s[4] = 32;
+    s[5] = 24;
+    var b = _ic_many(&s, 2, &lo);
+    var err = 0;
+    _ic_routed(b, lo, 32, 32, 0x218, "both are whole");
+    _ic_routed(b, lo - 128, 32, 32, 0x218, "without its mask the larger one is a picture still");
+    _ic_routed(b, lo - 129, 8, 8, 0x218, "one whose colours are not all there is passed over");
+    var at = 38 + 40 + (24 + 4) * 8;
+    _ic_16(b + at + 14, 7);
+    _ic_routed(b, lo, 8, 8, 0x218, "and one whose header is refused");
+    _ic_16(b + at + 14, 24);
+    _ic_span(b, 1, 38, lo - 38);
+    _ic_routed(b, lo, 8, 8, 0x218, "and one that is the other again");
+    _ic_16(b + 38 + 14, 7);
+    assert(chitra_image_decode(b, lo, &err) == 0, "none that can be read");
+    assert_eq(_ic_code(err), CHITRA_ERR_BMP_DEPTH, "...and the first one's reason");
+    # The first entry begins no picture at all, the second one does and is cut:
+    # the reason is the second one's.
+    b = _ic_many(&s, 2, &lo);
+    _ic_span(b, 0, 4, 100);
+    assert(chitra_image_decode(b, lo - 129, &err) == 0, "a file cut in its only picture");
+    assert_eq(_ic_code(err), CHITRA_ERR_TRUNCATED, "...is cut off, not unknown");
+
+    # A PNG is chosen by its header, and its damage is then the answer: there is
+    # one decode for each call, not a search for a picture that works.
+    b = _ic_buf(4096);
+    var o = _ic_head(b, 1, 2);
+    _ic_dib(b + o, 40, 1, 1, 24, 0, 0);
+    _ic_span(b, 0, o, 48);
+    var n = _ic_png(b + o + 48, 4, 4, 6, 8, 128);
+    _ic_span(b, 1, o + 48, n);
+    lo = o + 48 + n;
+    _ic_routed(b, lo, 4, 4, 6, "a PNG is the largest");
+    store8(b + o + 48 + 41, load8(b + o + 48 + 41) ^ 1);           # in its IDAT
+    assert(chitra_image_decode(b, lo, &err) == 0, "a damaged PNG");
+    assert_eq(_ic_code(err), CHITRA_ERR_CRC, "...is damaged");
+    _ic_refused(b, lo, 1, CHITRA_ERR_CRC, "...by its number as well");
+    _ic_at(b, lo, 0, "and the other picture is there by its number");
+    return 0;
+}
+
+# ---- budget ---------------------------------------------------------
+fn _ic_budget(b, lo, max, code, label): i64 {
+    var err = 0;
+    var u = alloc_used();
+    var img = chitra_image_decode_budget(b, lo, max, &err);
+    u = alloc_used() - u;
+    assert_eq(_ic_code(err), code, label);
+    if (code == CHITRA_ERR_BUDGET) { assert_eq(u, 16, label); }
+    u = alloc_used();
+    var at = chitra_ico_decode_at(0, b, lo, 1, max, &err);
+    u = alloc_used() - u;
+    assert_eq(_ic_code(err), code, label);
+    if (code == CHITRA_ERR_BUDGET) { assert_eq(u, 16, label); }
+    assert_eq(img == 0, code != 0, label);
+    assert_eq(at == 0, code != 0, label);
+    return 0;
+}
+
+fn test_budget() {
+    var s: i64[6];
+    var lo = 0;
+    s[0] = 8;
+    s[1] = 8;
+    s[2] = 32;
+    s[3] = 20;
+    s[4] = 10;
+    s[5] = 24;
+    var b = _ic_many(&s, 2, &lo);
+    store8(b + 22, 1);                   # the directory says 1 x 1
+    store8(b + 23, 1);
+    _ic_budget(b, lo, 800, 0, "20 x 10 fits into 800 bytes");
+    _ic_budget(b, lo, 799, CHITRA_ERR_BUDGET, "and not into 799, for 16 bytes");
+    _ic_budget(b, lo, 1, CHITRA_ERR_BUDGET, "nor into one");
+    _ic_budget(b, lo, 0, CHITRA_ERR_BUDGET, "a budget of 0 is none");
+    _ic_budget(b, lo, 0 - 800, CHITRA_ERR_BUDGET, "nor is one below 0");
+    var err = 0;
+    assert(chitra_ico_decode_at(0, "GIF89a..........", 16, 0, 0, &err) == 0, "a budget of 0, and no icon either");
+    assert_eq(_ic_code(err), CHITRA_ERR_BUDGET, "...is a budget of 0, as in the other entries");
+    assert(chitra_ico_decode_at(0, b, lo, 0, 256, &err) != 0, "the smaller one fits where the larger one does not");
+    # A budget is no opinion on validity: what cannot be read is refused for itself.
+    _ic_16(b + 38 + 40 + 36 * 8 + 14, 7);
+    assert(chitra_ico_decode_at(0, b, lo, 1, 1, &err) == 0, "a depth of 7, under a budget of 1");
+    assert_eq(_ic_code(err), CHITRA_ERR_BMP_DEPTH, "...is a bad depth");
+    return 0;
+}
+
+# Under a budget the budget governs size, and the fixed cap does not (ADR 0015).
+fn test_a_picture_past_the_fixed_cap() {
+    var w = 65535;
+    var h = 257;                         # 16,842,495 pixels: 65,279 past 4096 x 4096
+    var b = _ic_buf(70 + 2 * 8192 * h);
+    var o = _ic_head(b, 1, 1);
+    _ic_dib(b + o, 40, w, h, 1, 0, 0);
+    _ic_hex(b + o + 40, "01020300 04050600");
+    store8(b + o + 48, 0x40);
+    store8(b + o + 48 + 8192 * h, 0x80);
+    var lo = o + 48 + 2 * 8192 * h;
+    _ic_span(b, 0, o, lo - o);
+    var err = 0;
+    assert(chitra_image_decode(b, lo, &err) == 0, "without a budget the cap holds");
+    assert_eq(_ic_code(err), CHITRA_ERR_DIMENSIONS, "...as it does for every format");
+    assert(chitra_image_decode_budget(b, lo, w * h * 4 - 1, &err) == 0, "a byte less than it needs");
+    assert_eq(_ic_code(err), CHITRA_ERR_BUDGET, "...is the budget's refusal, not the cap's");
+    var img = chitra_ico_decode_at(0, b, lo, 0, w * h * 4, &err);
+    assert(img != 0, "and with all it needs it decodes");
+    if (img != 0) {
+        var p = chitra_image_pixels(img) + (h - 1) * w * 4;
+        assert_eq(load32(p), 0x010203, "bottom left: colour 0, transparent");
+        assert_eq(load32(p + 4), 0xFF040506, "beside it: colour 1, opaque");
+    }
+    return 0;
+}
+
+# What is asked of a directory costs no memory, however long it is, and colours
+# that are not there are refused before there is a pixel buffer.
+fn test_questions_cost_nothing() {
+    var b = _ic_buf(6 + 1024 * 16 + 1024 * 48);
+    var o = _ic_head(b, 1, 1024);
+    var i = 0;
+    while (i < 1024) {
+        _ic_dib(b + o + i * 48, 40, 1, 1, 24, 0, 0);
+        _ic_span(b, i, o + i * 48, 48);
+        if (i % 2 == 1) { _ic_16(b + o + i * 48 + 14, 7); }
+        i = i + 1;
+    }
+    var lo = o + 1024 * 48;
+    var u = alloc_used();
+    var good = 0;
+    i = 0;
+    while (i < chitra_ico_count(b, lo)) {
+        good = good + chitra_ico_entry(b, lo, i, 0, 0, 0, 0, 0);
+        i = i + 1;
+    }
+    assert_eq(good, 512, "every second picture of 1,024 can be read");
+    assert_eq(alloc_used() - u, 0, "and asking all of them allocates nothing");
+    var err = 0;
+    b = _ic_buf(70 + 1000 * 3000);
+    o = _ic_head(b, 1, 1);
+    _ic_dib(b + o, 40, 1000, 1000, 24, 0, 0);
+    _ic_span(b, 0, o, 39 + 3000 * 1000);
+    u = alloc_used();
+    assert(chitra_image_decode(b, o + 39 + 3000 * 1000, &err) == 0, "1000 x 1000 without its last byte");
+    assert_eq(_ic_code(err), CHITRA_ERR_TRUNCATED, "...is cut off");
+    assert_eq(alloc_used() - u, 16, "...for 16 bytes, not for 4,000,000");
+    return 0;
+}
+
+# ---- the caller's Allocator -----------------------------------------
+# Hands out dirty blocks, counts those that live, and refuses the one that
+# `left` counts down to. State: +0 live, +8 left (below 0: never), +16 given.
+fn _ia_alloc(st, n): i64 {
+    if (load64(st + 8) == 0) { return 0; }
+    store64(st + 8, load64(st + 8) - 1);
+    var p = alloc(n);
+    memset(p, 0xA5, n);
+    store64(st, load64(st) + 1);
+    store64(st + 16, load64(st + 16) + 1);
+    return p;
+}
+
+fn _ia_realloc(st, p, old, new): i64 { return 0; }
+
+fn _ia_free(st, p): i64 {
+    store64(st, load64(st) - 1);
+    return 0;
+}
+
+fn _ia_reset(st): i64 { return 0; }
+
+# Decodes picture i at every step that memory may be refused at, and the router
+# beside it. Returns how many steps there are.
+fn _ia_steps(b, lo, i, label): i64 {
+    var st = alloc(24);
+    var a = allocator_new(&_ia_alloc, &_ia_realloc, &_ia_free, &_ia_reset, st);
+    var ref = _ic_at(b, lo, i, label);
+    var steps = 0;
+    var img = 0;
+    var err = 0;
+    var wrong = 0;
+    while (steps < 40 && img == 0) {
+        store64(st, 0);
+        store64(st + 8, steps);
+        img = chitra_ico_decode_at(a, b, lo, i, _IC_BIG, &err);
+        if (img == 0) {
+            if (_ic_code(err) != CHITRA_ERR_OOM) { wrong = wrong + 1; }
+            if (load64(st) != 0) { wrong = wrong + 1; }
+            steps = steps + 1;
+        }
+    }
+    assert_eq(wrong, 0, label);
+    assert_eq(load64(st), 2, label);     # the record and its pixels
+    var n = chitra_image_width(ref) * chitra_image_height(ref) * 4;
+    assert_eq(memeq(chitra_image_pixels(img), chitra_image_pixels(ref), n), 1, label);
+    chitra_image_free(img);
+    assert_eq(load64(st), 0, label);
+    store64(st + 8, 0 - 1);
+    store64(st + 16, 0);
+    img = chitra_image_decode_budget_via(a, b, lo, _IC_BIG, &err);
+    assert(img != 0, label);
+    assert_eq(load64(st), 2, label);
+    chitra_image_free(img);
+    assert_eq(load64(st), 0, label);
+    store64(st + 16, 0);
+    assert(chitra_image_decode_budget_via(a, b, lo, 1, &err) == 0, label);
+    assert_eq(load64(st + 16), 0, label);                          # a refusal takes nothing from it
+    return steps;
+}
+
+fn test_the_callers_allocator() {
+    var lo = 0;
+    var b = _ic_buf(4096);
+    var o = _ic_head(b, 2, 2);
+    var n = _ic_png(b + o, 6, 4, 6, 8, 77);
+    _ic_span(b, 0, o, n);
+    _ic_dib(b + o + n, 40, 2, 2, 24, 0, 0);
+    _ic_hex(b + o + n + 40, "010203 040506 0000 111213 141516 0000 40000000 80000000");
+    _ic_span(b, 1, o + n, 40 + 24);
+    lo = o + n + 64;
+    assert(_ia_steps(b, lo, 0, "a PNG through an Allocator") >= 4, "a PNG takes several blocks");
+    assert_eq(_ia_steps(b, lo, 1, "a DIB through an Allocator"), 2, "a DIB its pixels and its record");
+    # An index beyond the palette is refused with the pixels made.
+    b = _ic_one(1, 40, 2, 1, 8, 0, 1, "01020300 00010000 00000000", &lo);
+    var st = alloc(24);
+    var a = allocator_new(&_ia_alloc, &_ia_realloc, &_ia_free, &_ia_reset, st);
+    store64(st + 8, 0 - 1);
+    var err = 0;
+    assert(chitra_ico_decode_at(a, b, lo, 0, _IC_BIG, &err) == 0, "index 1 of a palette of one");
+    assert_eq(_ic_code(err), CHITRA_ERR_BMP_PALETTE, "...is refused");
+    assert_eq(load64(st + 16), 1, "a block was taken");
+    assert_eq(load64(st), 0, "and is back");
+    return 0;
+}
+
+fn main(): i64 {
+    test_the_directory_bears_the_magic_out();
+    test_how_many_pictures_there_may_be();
+    test_the_other_formats_are_no_icon();
+    test_the_picture_says_its_size_not_the_directory();
+    test_numbers_beside_the_directory();
+    test_the_size_of_a_png();
+    test_a_png_that_is_cut_off();
+    test_palettes_and_masks();
+    test_direct_colours_and_masks();
+    test_a_mask_wider_than_a_word();
+    test_32_bpp_has_alpha();
+    test_a_mask_that_ends_early();
+    test_the_same_picture_in_a_bmp_file_is_opaque();
+    test_rows_from_the_top();
+    test_declared_channels();
+    test_the_longer_headers();
+    test_what_lies_before_the_colours();
+    test_what_an_icon_may_not_hold();
+    test_where_a_picture_may_begin();
+    test_the_size_field_is_not_read();
+    test_an_entry_that_is_refused_is_refused_alone();
+    test_a_picture_inside_another();
+    test_cut_off();
+    test_nothing_is_read_past_the_end();
+    test_the_router_takes_the_largest();
+    test_the_router_and_broken_pictures();
+    test_budget();
+    test_a_picture_past_the_fixed_cap();
+    test_questions_cost_nothing();
+    test_the_callers_allocator();
+    # 0 or 1, not how many: an exit status is one byte, and 256 failures read as none.
+    return assert_summary() != 0;
+}
+
+var exit_code = main();
+syscall(60, exit_code);

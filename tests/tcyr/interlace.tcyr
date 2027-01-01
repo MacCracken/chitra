@@ -1596,7 +1596,7 @@ fn main() {
     test_il_gray4();
     test_il_gray1();
     test_il_pal2();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

@@ -5551,7 +5551,7 @@ fn main() {
     test_second_ihdr_is_bad_chunk();
     test_png5_plte_guards_isolated();
     test_png5_chunk_length_cap();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

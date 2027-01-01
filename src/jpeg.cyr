@@ -1641,6 +1641,11 @@ fn _chitra_declared_rgba_bytes_via(src, len, a): i64 {
         w = _chitra_gif_u16_le(src + 6);
         h = _chitra_gif_u16_le(src + 8);
     }
+    if (w == 0) {
+        # An ICO or CUR (1.6.0): the picture the router takes, by its own header.
+        var n = chitra_ico_count(src, len);
+        if (n > 0) { _chitra_ico_pick(src, len, n, &w, &h); }
+    }
     if (w <= 0 || h <= 0) { return 0; }
     if (w > CHITRA_MAX_DIM || h > CHITRA_MAX_DIM) { return 0; }
     return w * h * 4;
@@ -1655,7 +1660,7 @@ fn _chitra_declared_rgba_bytes_via(src, len, a): i64 {
 #
 #   chitra will not BEGIN a decode whose RGBA8 output would exceed `max_bytes`.
 #   A refusal returns 0 with *err_out = CHITRA_ERR_BUDGET, having allocated
-#   16 bytes — the ChitraErr itself — for PNG, JPEG and GIF, and 128 for BMP.
+#   16 bytes — the ChitraErr itself — for PNG, JPEG, GIF and ICO, and 128 for BMP.
 #   MEASURED, not estimated. BMP is the outlier because its dimension read goes
 #   through _chitra_bmp_parse_header, the real parser, rather than through a private
 #   copy of the header layout; 128 bytes is the right price for having no
@@ -1831,10 +1836,14 @@ fn chitra_jpeg_decode_cmyk(a, src, len, max_bytes, err_out): i64 {
 # ================================================================
 # chitra_image_decode — format-sniffing top-level decode. Routes by signature,
 # in order: the 8-byte PNG magic, then JPEG SOI (0xFFD8), then BMP 'BM', then
-# GIF 'GIF87a'/'GIF89a' — the format-agnostic entry the "chitra" name was
-# chosen for. Unrecognised bytes are REJECTED here; there is deliberately no
-# fall-through to a default decoder. Returns a ChitraImage ptr, or 0 with
-# *err_out set (CHITRA_ERR_SIGNATURE for an unrecognized format).
+# GIF 'GIF87a'/'GIF89a', then ICO / CUR (1.6.0) — the format-agnostic entry the
+# "chitra" name was chosen for. Unrecognised bytes are REJECTED here; there is
+# deliberately no fall-through to a default decoder. Returns a ChitraImage ptr,
+# or 0 with *err_out set (CHITRA_ERR_SIGNATURE for an unrecognized format).
+#
+# ICO comes last because its magic is weak, and by its directory, not by the
+# magic (chitra_ico_count). Of its pictures this returns ONE: the largest, and
+# of two that size the deeper one. chitra_ico_decode_at returns any of them.
 # ================================================================
 # @public
 fn chitra_image_decode(src, len, err_out): i64 {
@@ -1856,6 +1865,8 @@ fn _chitra_image_decode_ctx(src, len, ctx, err_out): i64 {
     if (chitra_gif_check_signature(src, len) == 1) {
         return _chitra_gif_decode_ctx(src, len, ctx, err_out);
     }
+    var n = chitra_ico_count(src, len);
+    if (n > 0) { return _chitra_ico_decode_ctx(src, len, n, ctx, err_out); }
     store64(err_out, chitra_err(CHITRA_ERR_SIGNATURE));
     return 0;
 }

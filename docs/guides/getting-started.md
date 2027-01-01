@@ -2,14 +2,15 @@
 
 **chitra** (चित्र — Sanskrit: *image / picture*) is a pure-Cyrius CPU
 raster image decoder. It turns encoded image bytes into canonical
-RGBA8 pixels — no GPU, no C shim, no external binaries. As of v1.0.0 it
+RGBA8 pixels — no GPU, no C shim, no external binaries. It
 decodes **PNG** (every spec-legal bit depth 1/2/4/8/16 across color types
 0/2/3/4/6, Adam7 interlace, PLTE/tRNS), **baseline JPEG** (JFIF SOF0,
 grayscale + YCbCr, 4:4:4 / 4:2:2 / 4:2:0 chroma subsampling, restart
 markers), **BMP** (`BI_RGB` at 1/4/8 bpp palette, 24 bpp and 32 bpp, both row
 orders, plus **RLE8/RLE4** run-length, **16 bpp** and `BI_BITFIELDS` channel masks) and **GIF** (LZW, global/local palettes, interlace, transparency —
-**first frame only**, see [ADR 0005](../adr/0005-gif-first-frame-only.md)) —
-all four to the same canonical RGBA8.
+**first frame only**, see [ADR 0005](../adr/0005-gif-first-frame-only.md)) and
+**ICO / CUR** (every picture of an icon or a cursor, 1.6.0, see
+[ADR 0017](../adr/0017-ico-and-cur.md)) — all five to the same canonical RGBA8.
 
 chitra is a **library**, not a CLI. There is no binary to run, no
 stdout emit, no terminal surface. You link `dist/chitra.cyr` into your
@@ -17,8 +18,8 @@ own program, hand it the encoded bytes you already hold in memory, and
 get back an owned RGBA8 buffer. The consumer owns all file / network /
 syscall I/O — chitra never opens a file.
 
-The name is deliberately format-agnostic: JPEG joined in 0.3.0, BMP in 0.4.0
-and GIF in 0.5.0, with room for more without a rename.
+The name is deliberately format-agnostic: JPEG joined in 0.3.0, BMP in 0.4.0,
+GIF in 0.5.0 and ICO in 1.6.0, with room for more without a rename.
 
 ## Build & verify locally
 
@@ -31,7 +32,7 @@ cyrius deps        # resolve stdlib + sankoch (zlib profile) into lib/
 make build         # link-check: builds build/chitra_smoke from programs/smoke.cyr
 make test          # 3949 assertions across tests/tcyr/ (at 1.1.1)
 make fuzz          # ~2.6 M adversarial decode cases across fuzz/*.fcyr, under --poison
-make bench         # 17 decode benchmarks (tests/bcyr/chitra.bcyr)
+make bench         # 22 decode benchmarks (tests/bcyr/chitra.bcyr)
 make dist          # = cyrius distlib → dist/chitra.cyr
 make test-all      # version-check + dist + test + fuzz + bench-build — the pre-release gate
 ```
@@ -46,16 +47,12 @@ A few notes on what each step proves:
   only to prove the full include chain (stdlib + sankoch zlib profile +
   domain modules) parses and links clean; it writes a one-line banner
   and exits 0.
-- **`make test`** runs the thirteen suites under `tests/tcyr/` — each is a
-  standalone `main()`: `alloc_reset.tcyr` (22), `bmp.tcyr` (1265),
-  `budget.tcyr` (23), `error.tcyr` (20), `gif.tcyr` (772), `interlace.tcyr` (35),
-  `jpeg.tcyr` (462), `jpeg_multiscan.tcyr` (127),
-  `jpeg_noninterleaved.tcyr` (238), `png.tcyr` (600), `stream_end.tcyr` (57),
-  `subbyte.tcyr` (151), `surface.tcyr` (177) — 3,949 assertions in total at
-  1.1.1.
-- **`make fuzz`** drives all four public decode entries over random,
+- **`make test`** runs the twenty suites under `tests/tcyr/`, 5,495 assertions;
+  each is a standalone `main()`. What each of them holds is in
+  [`state.md`](../development/state.md#tests--bench).
+- **`make fuzz`** drives the decode entries of all five formats over random,
   signature-prefixed, bit-flipped, truncated and entropy-mutated input —
-  11,185,700 assertions under `--poison`. It asserts **both** that the decoder survives and that
+  29,447,128 assertions under `--poison`. It asserts **both** that the decoder survives and that
   it honours the documented contract (failure returns 0 *and* sets
   `*err_out`). Every harness runs under `--poison` — allocator redzones that
   exit 86 on an overwrite, because a small overflow into the next bump
@@ -133,7 +130,7 @@ fits `max_bytes`.
 If you already know the format, the format-specific decoders have the
 identical shape: `chitra_png_decode`, `chitra_jpeg_decode`,
 `chitra_bmp_decode` and `chitra_gif_decode`, each taking
-`(src, len, err_out)`. Bytes matching none of the four signatures are rejected
+`(src, len, err_out)`. Bytes matching none of the five formats are rejected
 by the router with `CHITRA_ERR_SIGNATURE` — it does not fall through to a
 default decoder.
 
@@ -142,6 +139,10 @@ GIF returns its **first frame**, with nothing in the result to say more frames
 existed. For an optimised animation whose first frame is a background plate,
 that is what you get. See
 [ADR 0005](../adr/0005-gif-first-frame-only.md).
+
+**And a second one, since 1.6.0:** the router takes icons and cursors too, and
+returns the largest picture of the file. A program that must not show one asks
+`chitra_ico_count(bytes, n) > 0` first and refuses it.
 
 Each returns the `ChitraImage` pointer on success, or `0` on failure with
 `*err_out` set to a `ChitraErr` pointer (and left `0` on success).
@@ -159,9 +160,10 @@ directly:
   format says it should, `0` if chitra decoded it anyway: a PNG with no
   IEND; a JPEG whose scan ran out (zero-padded MCUs), had a restart marker
   out of sequence or entropy bytes no MCU used (1.1.1), or lacked a real EOI;
-  a GIF whose LZW stream stopped before the frame was full. Never an error on
+  a GIF whose LZW stream stopped before the frame was full; a picture in an icon
+  whose mask ends early (the rows it lacks are opaque). Never an error on
   its own — the caller decides what a partial decode is worth. The name is PNG's (did an IEND chunk close it?);
-  0.7.0 generalised the meaning to all four formats, and v1.0 keeps the
+  0.7.0 generalised the meaning to every format, and v1.0 keeps the
   name because renaming a frozen accessor charges consumers for a
   cosmetic gain ([ADR 0010](../adr/0010-the-v1-surface.md))
 - `chitra_image_source_color_type(img)` — the pre-normalization source
@@ -171,7 +173,8 @@ directly:
   (`0x101` grayscale, `0x103` YCbCr, `0x113` RGB — 0.6.1); for BMP it is
   `0x200 | bpp` (`0x201`/`0x204`/`0x208` palette, `0x210` 16 bpp, `0x218`
   24 bpp, `0x220` 32 bpp); for
-  GIF it is `0x300 | min_code_size`; for `chitra_jpeg_decode_cmyk` it is
+  GIF it is `0x300 | min_code_size`; for a picture in an icon or a cursor it is
+  that picture's, a PNG's or a BMP's; for `chitra_jpeg_decode_cmyk` it is
   `0x104`, `0x144` or `0x164` (1.4.0 — see above)
 - `chitra_image_source_depth(img)` — **bits per channel in the source**
   (0.9.0). The output is 8 bits per channel (16 from
@@ -249,8 +252,37 @@ A PNG of any other depth, or with a palette, decodes too and is scaled exactly;
 `chitra_image_source_depth` says what the file had. Anything that is no PNG is
 `CHITRA_ERR_SIGNATURE`. `max_bytes` bounds the output, `w * h * 8`.
 
+**An icon or a cursor** (1.6.0) holds the same picture at several sizes.
+`chitra_image_decode` takes the largest, and of two that size the deeper one. To
+choose another, ask for each and decode one:
+
+```
+var want = 32;                        # the picture nearest above this width
+var n = chitra_ico_count(bytes, len); # 0: no icon
+var best = 0 - 1;
+var best_w = 0;
+var w = 0;
+var i = 0;
+while (i < n) {
+    if (chitra_ico_entry(bytes, len, i, &w, 0, 0, 0, 0) != 0) {
+        if (w >= want) { if (best < 0 || w < best_w) { best = i; best_w = w; } }
+    }
+    i = i + 1;
+}
+var img = chitra_ico_decode_at(a, bytes, len, best, 1048576, &err);
+```
+
+`chitra_ico_entry` returns 2 for a cursor's picture and then gives its hotspot in
+the last two outs; any out may be 0. ⚠ The hotspot is the file's word and may lie
+outside the picture: hold it to `w` and `h` before using it. Sizes come from the
+pictures' own headers, and 0 is also the answer for a picture that the file is cut
+off in. A number that is no picture's, such as the -1 above when
+nothing is wide enough, is `CHITRA_ERR_ICO_ENTRY`. Windows XORs the colour
+of a transparent pixel with the screen, so white there inverts what is below; the
+colour is kept, and what to draw is yours ([ADR 0017](../adr/0017-ico-and-cur.md)).
+
 You can probe the linked version at runtime with `chitra_version()`,
-which returns `10500` for 1.5.0 (`major*10000 + minor*100 + patch`).
+which returns `10600` for 1.6.0 (`major*10000 + minor*100 + patch`).
 `make version-check` gates that literal against `VERSION`, so it cannot
 drift silently again.
 
@@ -280,7 +312,7 @@ the pixels. A *malformed* IEND (e.g. non-zero length) is a hard error.
 | Code | Value | Triggers when |
 |---|---|---|
 | `CHITRA_OK` | 0 | No error (success path) |
-| `CHITRA_ERR_SIGNATURE` | 1 | Bytes match none of the four signatures — the 8-byte PNG magic, the JPEG SOI marker, BMP's `BM`, or `GIF87a`/`GIF89a` |
+| `CHITRA_ERR_SIGNATURE` | 1 | Bytes match none of the five formats — the 8-byte PNG magic, the JPEG SOI marker, BMP's `BM`, `GIF87a`/`GIF89a`, or an ICO / CUR directory with at least one picture that begins where it points |
 | `CHITRA_ERR_TRUNCATED` | 2 | Stream ends mid-chunk / mid-field |
 | `CHITRA_ERR_BAD_CHUNK` | 3 | Chunk framing is malformed |
 | `CHITRA_ERR_UNSUPPORTED` | 4 | A valid construct chitra declines — PNG: an unrecognised critical chunk, a compression/filter method other than 0, an unknown colour type; JPEG: an Adobe APP14 transform above 1 on a 3-component frame with no JFIF APP0 (the only frame where it decides the colour space, 1.1.1) |
@@ -289,7 +321,7 @@ the pixels. A *malformed* IEND (e.g. non-zero length) is a hard error.
 | `CHITRA_ERR_CRC` | 7 | Per-chunk CRC32 mismatch (corruption / tampering) |
 | `CHITRA_ERR_INTERLACE` | 8 | Illegal interlace method (Adam7 itself is supported) |
 | `CHITRA_ERR_BIT_DEPTH` | 9 | Bit depth illegal for the color type (e.g. ct3 + depth16) |
-| `CHITRA_ERR_DIMENSIONS` | 10 | Declared dimensions exceed policy / are invalid — also the amplification caps on all four formats, where the decoded size is implausible against the compressed bytes consumed |
+| `CHITRA_ERR_DIMENSIONS` | 10 | Declared dimensions exceed policy / are invalid — also the amplification caps on the four formats that compress, where the decoded size is implausible against the compressed bytes consumed |
 | `CHITRA_ERR_FILTER` | 11 | Filter byte ∉ {0,1,2,3,4} (spec § 9) |
 | `CHITRA_ERR_NO_IDAT` | 12 | Structurally valid PNG with zero pixel data |
 | `CHITRA_ERR_JPEG_MARKER` | 13 | Malformed/misplaced marker (incl. an SOS before any SOF, 1.1.1) or bad 16-bit segment length |
@@ -315,6 +347,7 @@ the pixels. A *malformed* IEND (e.g. non-zero length) is a hard error.
 | `CHITRA_ERR_BMP_MASK` | 33 | BMP channel mask non-contiguous, overlapping, wider than the pixel, or leaving no color channel |
 | `CHITRA_ERR_BUDGET` | 34 | `chitra_image_decode_budget` refused: the image's RGBA8 output would exceed the caller's `max_bytes`. **The file is fine** — this is the only code that reports a caller policy rather than anything about the input |
 | `CHITRA_ERR_INFLATE_LIMIT` | 35 | **Not returned since 1.3.0.** Through 1.2.x: a valid PNG whose inflated scanline data exceeded `sankoch`'s 16 MiB default (about 5.6 megapixels of RGB), refused from the header. 1.3.0 names its own ceiling, so those files decode. The value stays defined because the enum is frozen; keep any mapping you have for it, it is simply dead |
+| `CHITRA_ERR_ICO_ENTRY` | 36 | (1.6.0) `chitra_ico_decode_at`: the file has no picture of that number, or its entry points into the directory or to the picture of an earlier entry. An entry that points past the end of the file is `CHITRA_ERR_TRUNCATED`, and a picture that is broken reports what the PNG or the BMP decoder says |
 | `CHITRA_ERR_OTHER` | 99 | Anything else |
 
 ⛔ **A PNG past 16 MiB of scanlines decodes from 1.3.0.** From 1.0.1 to 1.2.x it was refused as
@@ -367,6 +400,17 @@ Table 11.1 (e.g. color type 3 at bit depth 16).
 - CMYK / YCCK as samples, through `chitra_jpeg_decode_cmyk` (1.4.0)
 - Arithmetic, 12-bit, hierarchical / lossless and SOF1 frames are rejected
   with distinct error codes
+
+**ICO and CUR** (1.6.0, [ADR 0017](../adr/0017-ico-and-cur.md)):
+
+- Every picture of the file, as PNG or as a BMP without its file header: 1 / 4 / 8
+  bpp palettes, 16, 24 and 32 bpp, `BI_BITFIELDS`, both row orders
+- The 1-bit mask; at 32 bpp the fourth byte as alpha, and the mask where every one
+  of them is 0
+- A cursor's hotspot
+- A directory with wrong sizes, and the other pictures beside a wrong entry
+- Refused: run-length colours, OS/2 headers, and anything else in an entry, an
+  icon among them
 
 ### Not yet — and never
 

@@ -3266,7 +3266,7 @@ fn main() {
     test_gif_no_colour_table_refused_up_front();
     test_gif_cut_before_min_code_size_refused_up_front();
     test_gif_min_code_size_9_with_decodable_codes_rejected();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 var exit_code = main();
 syscall(60, exit_code);

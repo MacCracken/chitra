@@ -1,18 +1,18 @@
 # chitra
 
-Version: 1.5.0
+Version: 1.6.0
 
 **chitra** (चित्र — Sanskrit: *image / picture*) is a pure-Cyrius CPU
 raster image decoder, a sibling AGNOS package in the mould of `sakshi` /
 `patra` / `samvada`. It turns encoded image bytes into canonical RGBA8
 pixels with no GPU, no C shim, and no external binaries.
 
-The name is deliberately format-agnostic, and all four common raster formats
-now share it — PNG, JPEG, BMP and GIF — with room for more without a rename.
+The name is deliberately format-agnostic, and five raster formats share it —
+PNG, JPEG, BMP, GIF and ICO / CUR — with room for more without a rename.
 
 ## What it decodes
 
-Four formats, one output contract: encoded bytes in, canonical **RGBA8** out —
+Five formats, one output contract: encoded bytes in, canonical **RGBA8** out —
 always 4 channels, always at the source dimensions, whatever went in.
 
 | Format | Coverage |
@@ -21,6 +21,7 @@ always 4 channels, always at the source dimensions, whatever went in.
 | **JPEG** | JFIF **baseline** (SOF0) and **progressive** (SOF2, 1.4.0 — spectral selection, successive approximation, 16-bit quant tables), 8-bit Huffman: grayscale + YCbCr, chroma subsampling 4:4:4 / 4:2:2 / 4:2:0 / 4:4:0 and general `Hi,Vi`, upsampled with libjpeg-turbo's **interpolated ("fancy") filters** (1.4.0), DRI / RST0–7 restart markers, RGB components via the Adobe APP14 transform, and the full T.81 § A.2 scan model — interleaved, **non-interleaved and partially interleaved**, single- or multi-scan. **CMYK / YCCK** through its own entry, as CMYK samples (1.4.0). Verified **byte-identical to `djpeg`** (and to libjpeg's own CMYK output) on a 397-file corpus. |
 | **BMP** | `BI_RGB` at 1 / 4 / 8 bpp (palette), 16 / 24 / 32 bpp, plus **`BI_RLE8` / `BI_RLE4`** run-length and **`BI_BITFIELDS`** channel masks; CORE / **OS/2 2.x CORE2** / INFO / V2 / V3 / **V4** / **V5** headers (accepted DIB sizes 12/40/52/56/64/108/124); bottom-up **and** top-down. Verified against ImageMagick, and deliberately different in two places since 1.4.0 ([ADR 0011](docs/adr/0011-bmp-samples-mean-what-the-format-says.md)): a channel narrower than 8 bits rounds to the nearest level where ImageMagick bit-replicates (1 level, on 14 of the 96 five- and six-bit levels), and a 32-bpp `BI_RGB` image is opaque, its unused fourth byte not read as alpha. |
 | **GIF** | GIF87a/89a, LZW, global **and** local color tables, 4-pass row interlace, transparency from a Graphic Control Extension. **First frame only** — see [ADR 0005](docs/adr/0005-gif-first-frame-only.md). Verified against two independent decoders. |
+| **ICO / CUR** | Windows icons and cursors, and the web's `favicon.ico`: **every picture** in the file, each of them a PNG or a BMP without its file header, at 1 / 4 / 8 / 16 / 24 / 32 bpp, with its 1-bit mask, or its alpha at 32 bpp, and a cursor's hotspot. `chitra_image_decode` takes the largest, and of two that size the deeper one; `chitra_ico_decode_at` takes any of them. Sizes and depths come from each picture's own header, never from the directory. Verified against ImageMagick, and Chromium where ImageMagick does not follow the format ([ADR 0017](docs/adr/0017-ico-and-cur.md)). |
 
 ```
 fn chitra_image_decode(src, len, err_out): i64
@@ -28,16 +29,19 @@ fn chitra_image_decode_budget(src, len, max_bytes, err_out): i64
 fn chitra_image_decode_budget_via(a, src, len, max_bytes, err_out): i64     # 1.4.0
 fn chitra_jpeg_decode_cmyk(a, src, len, max_bytes, err_out): i64            # 1.4.0
 fn chitra_png_decode_rgba16(a, src, len, max_bytes, err_out): i64           # 1.5.0
+fn chitra_ico_count(src, len): i64                                          # 1.6.0
+fn chitra_ico_entry(src, len, i, w_out, h_out, bpp_out, x_out, y_out): i64  # 1.6.0
+fn chitra_ico_decode_at(a, src, len, i, max_bytes, err_out): i64            # 1.6.0
 ```
 
 One entry point sniffs the signature — PNG magic, then JPEG SOI, then BMP
-`BM`, then GIF `GIF8?a` — and routes. Bytes matching none of the four are
+`BM`, then GIF `GIF8?a`, then an ICO or CUR directory — and routes. Bytes matching none of the five are
 rejected with `CHITRA_ERR_SIGNATURE`; it does not fall through to a default
 decoder. If you already know the format, `chitra_{png,jpeg,bmp,gif}_decode`
 have the identical shape, each with a `_rgba8` convenience wrapper.
 
 The budgeted variant (0.6.1) refuses **before beginning** any decode whose
-RGBA8 output would exceed `max_bytes` — a refusal allocates 16 bytes, the `ChitraErr` itself, for PNG, JPEG and GIF, and 128 for BMP. It bounds
+RGBA8 output would exceed `max_bytes` — a refusal allocates 16 bytes, the `ChitraErr` itself, for PNG, JPEG, GIF and ICO, and 128 for BMP. It bounds
 the output, not the peak, and the function's own comment says exactly what it
 does not cover, because a memory guarantee that is not exact is not a
 guarantee. Since 1.4.0 **the budget governs size**: under it, an image past the
@@ -62,6 +66,13 @@ data rather than pictures — heights, masks, light. Every other entry rescales 
 R, G, B, A, each a little-endian u16. Shallower PNGs decode too, scaled exactly;
 the budget is on `w * h * 8` ([ADR 0016](docs/adr/0016-a-png-at-sixteen-bits.md)).
 
+An icon file holds the same picture at several sizes. `chitra_ico_count` (1.6.0)
+says how many, and 0 for any other file, so it is the format's signature check as
+well; `chitra_ico_entry` gives the size, the depth and a cursor's hotspot of
+number `i` without decoding or allocating anything; `chitra_ico_decode_at` decodes
+it, from the caller's `Allocator` and under a budget
+([ADR 0017](docs/adr/0017-ico-and-cur.md)).
+
 The one place that uniformity costs something: an **animated** GIF returns its
 first frame, with no indication that more existed. If frame 1 is a background
 plate — common in optimised animations — that is what you get. The reasoning
@@ -76,6 +87,9 @@ arithmetic / 12-bit / hierarchical / lossless JPEG; CMYK JPEG through the RGBA
 entries (it has its own); an unrecognised BMP DIB header size; and any illegal
 PNG depth × color-type pair. BMP's deferral list is empty — everything it once
 postponed decodes.
+
+In an icon, a run-length BMP, an OS/2 header and anything that is no PNG and no
+BMP are refused — an icon inside an icon among them: one level, never more.
 
 That list used to include a **valid** file: a baseline JPEG whose scans do not
 each carry every frame component (what `cjpeg -scans` emits). It was deferred
@@ -108,13 +122,13 @@ Untrusted bytes are the whole input surface, so the guards are the product:
   ~64 MB. PNG's remaining amplification case is documented as **accepted
   risk** rather than capped, because there the bomb and a legitimate solid
   image are the same file shape.
-- **`make fuzz`** — one harness per format, **11,185,700 assertions, 0
-  failures** at 1.1.1. CI runs exactly `make fuzz`, under
+- **`make fuzz`** — one harness per format, **29,447,128 assertions, 0
+  failures**. CI runs exactly `make fuzz`, under
   `--poison`: allocator redzones catch the small overflow into the next bump
   allocation that a plain run cannot see. The harnesses assert *both* that the
   decoder survives and that it honours the documented `(0, *err_out set)`
   contract — the invariant a crash-only fuzzer misses.
-- **`make bench`** — 17 decode benchmarks with committed
+- **`make bench`** — 22 decode benchmarks with committed
   [CSV history](bench-history.csv). BMP **6 ns/px** (RLE8 **18**, where
   per-opcode branching costs more than the bytes it saves), JPEG grayscale and
   GIF **43 ns/px**, PNG RGBA8 **83 ns/px** at 256×256.
@@ -142,9 +156,9 @@ deliberately — is in [`CHANGELOG.md`](CHANGELOG.md).
 ## Stability
 
 **The public API and ABI are frozen as of 1.0.0.** The
-[32 names](docs/development/public-surface.md) — thirteen decode entry points
-(two added in 1.4.0 and one in 1.5.0, which is what made them minors), four signature
-predicates, eight `ChitraImage` accessors, six error-API functions and
+[35 names](docs/development/public-surface.md) — fourteen decode entry points
+(two added in 1.4.0, one in 1.5.0 and one in 1.6.0, which is what made them minors), four signature
+predicates, two that ask an icon about its pictures (1.6.0), eight `ChitraImage` accessors, six error-API functions and
 `chitra_version` — plus the `ChitraImage` record (append-only: 64 bytes since
 1.4.0) and 16-byte `ChitraErr` layouts and the `ChitraErrCode` numeric values,
 cannot change without a major bump and an ADR. Since 1.2.0 the public prefix
@@ -201,7 +215,7 @@ cyrius deps          # resolve stdlib + sankoch (zlib profile) into lib/
 make build           # link-check the include chain (→ build/chitra_smoke)
 make test            # 3949 assertions across tests/tcyr/ (at 1.1.1)
 make fuzz            # ~2.6 M adversarial decode cases (fuzz/*.fcyr, under --poison — what CI runs)
-make bench           # 17 decode benchmarks (tests/bcyr/chitra.bcyr)
+make bench           # 22 decode benchmarks (tests/bcyr/chitra.bcyr)
 make dist            # regenerate dist/chitra.cyr — the artifact consumers link
 make test-all        # version-check + dist + test + fuzz + bench-build (the pre-release gate)
 ```

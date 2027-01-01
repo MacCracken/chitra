@@ -67,9 +67,9 @@ a promise:
 
 ## FROZEN
 
-The 32 names covered by the promise above — 29 at 1.0.0, two decode entry
-points added by 1.4.0 and one by 1.5.0 (minors: additive, nothing renamed or
-re-laid-out).
+The 35 names covered by the promise above — 29 at 1.0.0, two decode entry
+points added by 1.4.0, one by 1.5.0, and ICO's three by 1.6.0 (minors: additive,
+nothing renamed or re-laid-out).
 
 ### Decode entry points
 
@@ -80,7 +80,7 @@ chitra_bmp_decode                chitra_bmp_decode_rgba8
 chitra_gif_decode                chitra_gif_decode_rgba8
 chitra_image_decode              chitra_image_decode_budget
 chitra_image_decode_budget_via   chitra_jpeg_decode_cmyk
-chitra_png_decode_rgba16
+chitra_png_decode_rgba16         chitra_ico_decode_at
 ```
 
 `chitra_image_decode_budget_via(a, src, len, max_bytes, err_out)` (1.4.0,
@@ -94,6 +94,9 @@ RGBA; `source_color_type` is `0x104` / `0x144` / `0x164` for it.
 [ADR 0016](../adr/0016-a-png-at-sixteen-bits.md)) returns a PNG at 16 bits per
 channel — the one entry whose pixels are 8 bytes each: R, G, B, A as
 little-endian u16. `max_bytes` bounds `w * h * 8`.
+`chitra_ico_decode_at(a, src, len, i, max_bytes, err_out)` (1.6.0,
+[ADR 0017](../adr/0017-ico-and-cur.md)) decodes picture `i` of an ICO or a CUR;
+`chitra_image_decode` and the budgeted entries take the largest.
 
 ### Signature predicates
 
@@ -101,6 +104,19 @@ little-endian u16. `max_bytes` bounds `w * h * 8`.
 chitra_png_check_signature       chitra_jpeg_check_signature
 chitra_bmp_check_signature       chitra_gif_check_signature
 ```
+
+### The pictures of an icon
+
+```
+chitra_ico_count                 chitra_ico_entry
+```
+
+`chitra_ico_count(src, len)` (1.6.0) is how many pictures an ICO or a CUR holds,
+and 0 for anything else, which makes it that format's signature predicate.
+`chitra_ico_entry(src, len, i, w_out, h_out, bpp_out, x_out, y_out)` says what
+picture `i` is: 1 for an icon's, 2 for a cursor's, 0 when it cannot be read or is
+cut off. Size and bits per pixel come from the picture's own header, `x` and `y` are
+a cursor's hotspot, and any of the five outs may be 0. Neither allocates.
 
 ### ChitraImage accessors
 
@@ -173,7 +189,11 @@ Recorded because they decide what a rename actually costs:
 - **jalwa** — four: `chitra_image_decode`,
   `chitra_image_{width,height,pixels}`.
 
-All five stay inside the FROZEN block. The 1.5.0 addition was asked for by
+All five stay inside the FROZEN block. 1.6.0's three names were asked for by
+**voyager** (the browser; pictures and site icons), which calls
+`chitra_image_decode_budget_via`, `chitra_image_{width,height,pixels}` and
+`chitra_image_free` today. What each consumer meets when it moves to 1.6.0 is in
+the CHANGELOG. The 1.5.0 addition was asked for by
 **hada** (game textures; it reads height maps), which calls
 `chitra_image_decode_budget_via` and `chitra_image_free` today. The 1.4.0
 additions were asked for by a sixth, **selah** (screenshots and annotation; its Rust → Cyrius port), which

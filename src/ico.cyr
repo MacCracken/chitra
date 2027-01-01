@@ -1,0 +1,346 @@
+# @public — chitra ICO / CUR reader: a directory over pictures chitra already
+# decodes (1.6.0, ADR 0017).
+#
+# ico.cyr — the container of Windows icons (.ico) and cursors (.cur), and of
+# the web's favicon.ico. It decodes nothing itself: six bytes and sixteen more
+# for each picture say where the pictures lie, and each of them is a whole PNG
+# or a BMP without its BITMAPFILEHEADER (a DIB, with a mask behind its colours).
+#
+#   +0  reserved u16 = 0     +2  type u16: 1 icon, 2 cursor     +4  count u16
+#   then, 16 bytes for each picture:
+#   +0  width u8    +1  height u8 (0 is 256)    +2  colours u8    +3  reserved
+#   +4  planes u16, or a cursor's hotspot x     +6  bits per pixel u16, or its y
+#   +8  size in bytes u32                       +12 offset in the file u32
+#
+# What is taken from a directory and what is not. Its count, where each picture
+# begins and a cursor's hotspot are nowhere else, so they are read, and a place
+# is used only once it lies behind the directory and inside the file. Its width,
+# height, colours, depth and size in bytes are NOT read at all: the picture says
+# the same itself and is what gets decoded, and real files have them wrong
+# (LLVM's bugcatcher.ico says 0 bits per pixel and has 4). A picture ends where
+# the next one begins, or with the file.
+#
+# ONE LEVEL, NEVER MORE. A picture goes to the PNG or the BMP decoder, and
+# neither of those can come back here. A JPEG, a GIF or another icon inside one
+# is refused by the BMP header parser, as the unknown header it is there.
+
+var _CHITRA_ICO_HEAD  = 6;
+var _CHITRA_ICO_ENTRY = 16;
+
+# More pictures than any icon has (the files measured for 1.6.0 have 1 to 10),
+# and ImageMagick's own bound (`MaxIcons` in its coders/icon.c). It is what
+# keeps the search for where each picture ends, which looks at every pair, at a
+# million pairs, and not at four thousand million.
+var CHITRA_MAX_ICO_PICTURES = 1024;
+
+# The number of pictures the directory says there are, or 0 when these bytes are
+# no directory: too short for what they say, or not the header of one.
+fn _chitra_ico_dir(src, len): i64 {
+    if (len < _CHITRA_ICO_HEAD) { return 0; }
+    if (_chitra_bmp_u16_le(src) != 0) { return 0; }
+    var kind = _chitra_bmp_u16_le(src + 2);
+    if (kind != 1 && kind != 2) { return 0; }
+    var n = _chitra_bmp_u16_le(src + 4);
+    if (n < 1 || n > CHITRA_MAX_ICO_PICTURES) { return 0; }
+    if (_CHITRA_ICO_HEAD + n * _CHITRA_ICO_ENTRY > len) { return 0; }
+    return n;
+}
+
+# 1 if a picture begins where entry i of n points: behind the directory, with a
+# PNG's magic or the length of a DIB header that an icon may have. It asks nothing
+# about where the picture ends, so that a file cut off inside one is still an
+# icon, and CHITRA_ERR_TRUNCATED, not "no format at all".
+fn _chitra_ico_begins(src, len, n, i): i64 {
+    var off = _chitra_bmp_u32_le(src + _CHITRA_ICO_HEAD + i * _CHITRA_ICO_ENTRY + 12);
+    if (off < _CHITRA_ICO_HEAD + n * _CHITRA_ICO_ENTRY) { return 0; }
+    if (off + 4 > len) { return 0; }
+    if (chitra_png_check_signature(src + off, len - off) == 1) { return 1; }
+    return _chitra_bmp_icon_size_known(_chitra_bmp_u32_le(src + off));
+}
+
+# The span of entry i of n, through off_out and size_out. CHITRA_OK, or why there
+# is none: it begins in the directory or where an earlier entry does
+# (CHITRA_ERR_ICO_ENTRY), or not before the end of the file
+# (CHITRA_ERR_TRUNCATED).
+#
+# A picture ends where the next one in the FILE begins, or with the file. The
+# directory's size field is not asked: with a size one byte too long, too short
+# or 0, Chromium shows the picture all the same, and so does ImageMagick when it
+# is a DIB. Both decoders know where their picture ends and leave what follows.
+#
+# ⛔ THAT NO TWO SPANS SHARE A BYTE is about the work, not about the bytes: each
+# picture is read inside its own span whatever the others say. But a caller may
+# decode all of a file's pictures, and a thousand entries over ONE small PNG of
+# 4096 x 4096 would be a thousand full decodes. So all pictures together are held
+# to the same output for each byte of the file as one is.
+#
+# An entry that begins no picture (_chitra_ico_begins) ends none either. It can be
+# put anywhere, and no decoder gets past its first bytes.
+fn _chitra_ico_span(src, len, n, i, off_out, size_out): i64 {
+    var head = _CHITRA_ICO_HEAD + n * _CHITRA_ICO_ENTRY;
+    var e = src + _CHITRA_ICO_HEAD + 12;
+    var off = _chitra_bmp_u32_le(e + i * _CHITRA_ICO_ENTRY);
+    if (off < head) { return CHITRA_ERR_ICO_ENTRY; }
+    if (off >= len) { return CHITRA_ERR_TRUNCATED; }
+    var end = len;
+    var j = 0;
+    var oj = 0;
+    while (j < n) {
+        oj = _chitra_bmp_u32_le(e + j * _CHITRA_ICO_ENTRY);
+        if (oj == off && j < i) { return CHITRA_ERR_ICO_ENTRY; }
+        if (oj > off && oj < end) {
+            if (_chitra_ico_begins(src, len, n, j) == 1) { end = oj; }
+        }
+        j = j + 1;
+    }
+    store64(off_out, off);
+    store64(size_out, end - off);
+    return CHITRA_OK;
+}
+
+# 1 if the chunks of the PNG at p, of at most `size` bytes, are all there: up to
+# its IEND, or to the last byte, as chitra also takes a PNG that has none. 0 is a
+# file cut off inside one, which its decoder refuses too. Without this the cut
+# would only show in the decode, and the router, which decodes once, would answer
+# a file cut off in its largest picture with an error and not with the largest
+# that is whole. A DIB says it by its header.
+fn _chitra_ico_png_whole(p, size): i64 {
+    var cur[24];
+    _chitra_cur_init(&cur, p, size);
+    _chitra_cur_skip(&cur, CHITRA_PNG_MAGIC_LEN);
+    while (_chitra_cur_remaining(&cur) > 0) {
+        var n = _chitra_cur_u32_be(&cur);      # 0 when there are no 4 bytes for it
+        if (_chitra_cur_can_read(&cur, n + 8) == 0) { return 0; }
+        if (_chitra_chunk_is_iend(_chitra_cur_ptr(&cur)) == 1) { return 1; }
+        _chitra_cur_skip(&cur, n + 8);
+    }
+    return 1;
+}
+
+# Width, height and bits per pixel out of the picture's OWN header: a PNG's IHDR
+# (§ 11.2.2), or the DIB header through the parser that decodes it, held to no
+# pixel cap beyond CHITRA_MAX_DIM, because the caller's budget decides that.
+# 1, or 0 when it cannot be read or the picture is cut off. Allocates nothing.
+# Like the dimension reads of the budget it is no opinion on validity: the decoder
+# has the last word.
+fn _chitra_ico_size(src, off, size, w_out, h_out, bpp_out): i64 {
+    var p = src + off;
+    var w = 0;
+    var h = 0;
+    if (chitra_png_check_signature(p, size) == 1) {
+        var cur[24];
+        _chitra_cur_init(&cur, p, size);
+        _chitra_cur_skip(&cur, 12);
+        if (_chitra_cur_can_read(&cur, 14) == 0) { return 0; }
+        if (_chitra_chunk_is_ihdr(_chitra_cur_ptr(&cur)) == 0) { return 0; }
+        _chitra_cur_skip(&cur, 4);
+        w = _chitra_cur_u32_be(&cur);
+        h = _chitra_cur_u32_be(&cur);
+        if (w < 1 || h < 1) { return 0; }
+        if (w > CHITRA_MAX_DIM || h > CHITRA_MAX_DIM) { return 0; }
+        var bpp = _chitra_cur_u8(&cur);
+        bpp = bpp * _chitra_png_color_channels(_chitra_cur_u8(&cur));
+        if (bpp < 1) { return 0; }       # no such color type, or no depth
+        if (_chitra_ico_png_whole(p, size) == 0) { return 0; }
+        store64(w_out, w);
+        store64(h_out, h);
+        store64(bpp_out, bpp);
+        return 1;
+    }
+    var hdr[112];                        # _CHITRA_BMP_HDR_SIZE
+    var probe[544];                      # _CHITRA_CTX_SIZE
+    _chitra_ctx_init(&probe, 0, CHITRA_MAX_DIM * CHITRA_MAX_DIM, CHITRA_MAX_DIM * CHITRA_MAX_DIM * 4);
+    if (_chitra_bmp_read_header(p - 14, size + 14, &probe, 1, &hdr) != CHITRA_OK) { return 0; }
+    store64(w_out, _chitra_bmp_hdr_width(&hdr));
+    store64(h_out, _chitra_bmp_hdr_height(&hdr));
+    store64(bpp_out, _chitra_bmp_hdr_bpp(&hdr));
+    return 1;
+}
+
+# The picture the router takes, of n: the largest by area that chitra_ico_entry
+# has a size for, of two that size the deeper one, and of two alike the first. Its
+# size goes through w_out and h_out. When there is none, the first entry that
+# begins a picture at all, with both outs 0: decoding it says why.
+fn _chitra_ico_pick(src, len, n, w_out, h_out): i64 {
+    var best = 0 - 1;
+    var best_area = 0;
+    var best_bpp = 0;
+    var i = 0;
+    var off = 0;
+    var size = 0;
+    var w = 0;
+    var h = 0;
+    var bpp = 0;
+    var better = 0;
+    store64(w_out, 0);
+    store64(h_out, 0);
+    while (i < n) {
+        better = 0;
+        if (_chitra_ico_span(src, len, n, i, &off, &size) == CHITRA_OK) {
+            if (_chitra_ico_size(src, off, size, &w, &h, &bpp) == 1) {
+                if (w * h > best_area) { better = 1; }
+                if (w * h == best_area && bpp > best_bpp) { better = 1; }
+            }
+        }
+        if (better == 1) {
+            best = i;
+            best_area = w * h;
+            best_bpp = bpp;
+            store64(w_out, w);
+            store64(h_out, h);
+        }
+        i = i + 1;
+    }
+    if (best >= 0) { return best; }
+    i = 0;
+    while (i < n) {
+        if (_chitra_ico_begins(src, len, n, i) == 1) { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Picture i of n, held to the decode context `ctx`.
+fn _chitra_ico_decode_one(src, len, n, i, ctx, err_out): i64 {
+    var off = 0;
+    var size = 0;
+    var code = _chitra_ico_span(src, len, n, i, &off, &size);
+    if (code != CHITRA_OK) { store64(err_out, chitra_err(code)); return 0; }
+    if (chitra_png_check_signature(src + off, size) == 1) {
+        return _chitra_png_decode_ctx(src + off, size, ctx, err_out);
+    }
+    return _chitra_bmp_decode_dib(src + off - 14, size + 14, ctx, 1, err_out);
+}
+
+# The router's picture of an icon or cursor with n pictures.
+fn _chitra_ico_decode_ctx(src, len, n, ctx, err_out): i64 {
+    var w = 0;
+    var h = 0;
+    return _chitra_ico_decode_one(src, len, n, _chitra_ico_pick(src, len, n, &w, &h), ctx, err_out);
+}
+
+# ================================================================
+# chitra_ico_count — how many pictures an ICO or a CUR holds, or 0 when the
+# bytes are neither.
+#
+# It is the format's signature check as well, which is why there is none beside
+# it. The magic alone is weak (00 00 01 00, or 00 00 02 00 for a cursor), so the
+# directory has to bear it out: as long as it says, at most 1,024 pictures, and
+# at least one of them beginning where it points, as a PNG or a DIB begins.
+#
+# The pictures are numbered from 0 in the directory's order, and a number may
+# name one that is broken: chitra_ico_entry answers 0 for it and
+# chitra_ico_decode_at says why. The others are not touched by that.
+# ================================================================
+# @public
+fn chitra_ico_count(src, len): i64 {
+    var n = _chitra_ico_dir(src, len);
+    var i = 0;
+    while (i < n) {
+        if (_chitra_ico_begins(src, len, n, i) == 1) { return n; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# An out-parameter that the caller may leave out (0).
+fn _chitra_ico_out(p, v): i64 {
+    if (p != 0) { store64(p, v); }
+    return 0;
+}
+
+# ================================================================
+# chitra_ico_entry — what picture i is, without decoding it: 1 for an icon's, 2
+# for a cursor's, or 0 when there is no such picture, its header cannot be read
+# or the file is cut off inside it. It allocates nothing.
+#
+#   w_out, h_out  its size in pixels, from its own header. It decodes to
+#                 w * h * 4 bytes, which is what a budget is held against.
+#   bpp_out       its bits per pixel, from its own header: 1, 4, 8, 16, 24 or 32
+#                 in a BMP; in a PNG its depth times its channels, so 64 for a
+#                 16-bit one with alpha.
+#   x_out, y_out  a cursor's hotspot, in pixels from the top left corner. 0, 0
+#                 for an icon, which has none. ⚠ It is the directory's word and
+#                 nothing in the picture can check it: it may lie outside.
+#
+# Any of the five may be 0 when the caller does not want it. On 0 all of them
+# are set to 0.
+# ================================================================
+# @public
+fn chitra_ico_entry(src, len, i, w_out, h_out, bpp_out, x_out, y_out): i64 {
+    var off = 0;
+    var size = 0;
+    var w = 0;
+    var h = 0;
+    var bpp = 0;
+    var x = 0;
+    var y = 0;
+    var kind = 0;
+    var n = chitra_ico_count(src, len);
+    if (i >= 0 && i < n) {
+        if (_chitra_ico_span(src, len, n, i, &off, &size) == CHITRA_OK) {
+            if (_chitra_ico_size(src, off, size, &w, &h, &bpp) == 1) { kind = _chitra_bmp_u16_le(src + 2); }
+        }
+    }
+    if (kind == 2) {
+        x = _chitra_bmp_u16_le(src + _CHITRA_ICO_HEAD + i * _CHITRA_ICO_ENTRY + 4);
+        y = _chitra_bmp_u16_le(src + _CHITRA_ICO_HEAD + i * _CHITRA_ICO_ENTRY + 6);
+    }
+    _chitra_ico_out(w_out, w);
+    _chitra_ico_out(h_out, h);
+    _chitra_ico_out(bpp_out, bpp);
+    _chitra_ico_out(x_out, x);
+    _chitra_ico_out(y_out, y);
+    return kind;
+}
+
+# ================================================================
+# chitra_ico_decode_at — picture i of an ICO or a CUR, for a caller that wants
+# one size out of several, or all of them. chitra_image_decode and the budgeted
+# entries take the largest.
+#
+# In the shape of chitra_jpeg_decode_cmyk and chitra_png_decode_rgba16: `a` is a
+# stdlib Allocator (0 = the global one), and `max_bytes` is a budget on the
+# w * h * 4 output, held against the picture's own header and refused as
+# CHITRA_ERR_BUDGET for 16 bytes. Every working buffer is back before this
+# returns, and chitra_image_free releases the result.
+#
+# The image is what its decoder makes of it: chitra_image_source_color_type is a
+# PNG's color type, or 0x200 | bpp. CHITRA_ERR_SIGNATURE when the bytes are no
+# ICO or CUR, and CHITRA_ERR_ICO_ENTRY when there is no picture i, or its
+# entry points into the directory or to the picture of an earlier one.
+# ================================================================
+# @public
+fn chitra_ico_decode_at(a, src, len, i, max_bytes, err_out): i64 {
+    store64(err_out, 0);
+    if (max_bytes <= 0) {
+        store64(err_out, chitra_err(CHITRA_ERR_BUDGET));
+        return 0;
+    }
+    var n = chitra_ico_count(src, len);
+    if (n == 0) {
+        store64(err_out, chitra_err(CHITRA_ERR_SIGNATURE));
+        return 0;
+    }
+    if (i < 0 || i >= n) {
+        store64(err_out, chitra_err(CHITRA_ERR_ICO_ENTRY));
+        return 0;
+    }
+    var w = 0;
+    var h = 0;
+    if (chitra_ico_entry(src, len, i, &w, &h, 0, 0, 0) != 0) {
+        if (w * h * 4 > max_bytes) {
+            store64(err_out, chitra_err(CHITRA_ERR_BUDGET));
+            return 0;
+        }
+    }
+    var ctx[544];                        # _CHITRA_CTX_SIZE
+    _chitra_budget_ctx_init(&ctx, a, max_bytes);
+    var img = _chitra_ico_decode_one(src, len, n, i, &ctx, err_out);
+    if (img == 0) {
+        _chitra_ctx_release(&ctx, 0, 0);
+        return 0;
+    }
+    _chitra_ctx_release(&ctx, img, chitra_image_pixels(img));
+    return img;
+}

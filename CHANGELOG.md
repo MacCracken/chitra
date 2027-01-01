@@ -7,7 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-_Nothing yet._
+## [1.6.0] - 2027-01-01 — ICO and CUR
+
+**ICO and CUR.** Windows icons and cursors, and the web's `favicon.ico`: every picture in the file, each
+on its own. Asked for by voyager, the browser. **No output of any existing entry changed for a PNG, a
+JPEG, a BMP or a GIF**, but `chitra_image_decode` and its budgeted forms now decode files that they
+refused: see *For consumers*.
+
+### Added
+
+- **`chitra_ico_count(src, len)`** — how many pictures an ICO or a CUR holds, and 0 for anything else, so
+  it is the format's signature check as well.
+- **`chitra_ico_entry(src, len, i, w_out, h_out, bpp_out, x_out, y_out)`** — what picture `i` is: 1 for an
+  icon's, 2 for a cursor's, 0 when it cannot be read or is cut off; its size and bits per pixel, and a
+  cursor's hotspot.
+  Nothing is decoded and nothing allocated. Any of the outs may be 0.
+- **`chitra_ico_decode_at(a, src, len, i, max_bytes, err_out)`** — picture `i`, from the caller's `Allocator`
+  and under a budget on `w * h * 4`, as `chitra_image_decode_budget_via` has them.
+- **The router takes a fifth format**, and of its pictures the largest; of two that size the deeper one.
+  The magic is weak (`00 00 01 00`, `00 00 02 00`), so it is asked last, and by the directory.
+- **`CHITRA_ERR_ICO_ENTRY`** (36) — no such picture, or its entry points into the directory or to the picture
+  of an earlier entry.
+- The frozen surface has **35 names** (32 since 1.5.0): additive, so a minor. No record or signature changed.
+- The pictures: PNG, and BMP without its file header at 1, 4, 8, 16, 24 and 32 bpp. What an icon's BMP has
+  that a file's has not — the doubled height, the 1-bit mask, alpha at 32 bpp — is in
+  [ADR 0017](docs/adr/0017-ico-and-cur.md), and so is what is refused. One level, never more: an icon in an
+  icon is refused, and so is a PNG inside a BMP, as before.
+- Nothing is read from the directory that the picture says too: not its width, height or depth (LLVM's
+  `bugcatcher.ico` says 0 bits per pixel there and has 4), and not its size in bytes. A picture ends where the
+  next one begins, or with the file, so a size that is too long, too short or 0 loses nothing, as in Chromium.
+- An entry that is refused takes nothing from the others. A file that is cut off gives the largest picture that
+  is whole.
+- A picture whose mask ends early decodes, opaque where the mask does not reach, with
+  `chitra_image_seen_iend` 0. ffmpeg writes such files.
+- `tests/tcyr/ico.tcyr`, `fuzz/fuzz_ico.fcyr`, two benchmark rows.
+
+### Changed
+
+- **A suite or a fuzz harness with 256 failures, or any multiple, counted as passed**: the number of failures was
+  the exit status, which is one byte. All 20 suites and five harnesses now end with 0 or 1. None had been
+  failing unseen.
+- A BMP decode takes 112 bytes less memory: the parsed header lies on the stack. The refusal of a BMP
+  *file* by a budget still costs 128 bytes, as documented; an icon's costs 16.
+
+### For consumers
+
+What each meets when it moves to this version, from reading its source, and for kii, selah and hada from
+running a copy of them with it:
+
+- **voyager** (on 1.5.0) — nothing at first: `vg_foreign` in `src/page.cyr` takes files that begin
+  `00 00 01 00` out before chitra sees them. With that line gone they decode, at their largest. Cursors
+  (`00 00 02 00`) are not held back there and decode at once. For a site icon of one size:
+  `chitra_ico_count`, `chitra_ico_entry`, `chitra_ico_decode_at`.
+- **kii** (1.4.2) — an icon is shown, at its largest, where it was "unrecognized". Its format tag stays
+  *unknown*, because none of the four signature checks knows it; `chitra_ico_count(src, n) > 0` is the
+  fifth. Without that arm the texts for a failure and for an early end are the general ones. ⚠ One of its
+  tests fails on purpose: `tests/decode.tcyr` holds codes 36 to 98 to have no name, and 36 has one now. Until
+  it has a row of its own it is "malformed", which is right.
+- **crab** (1.4.2) — nothing for `.ico` and `.cur` files: `crab_is_image` goes by the name and does not have
+  them. Adding them there is enough. A file named `.png` that holds an icon now has a thumbnail.
+- **selah** (1.4.2) — nothing. It sniffs the format itself, and an icon is "could not be determined" before
+  chitra is asked. It keeps refusing what it refused.
+- ⚠ **hada** (1.5.0) — `hada_decode` and `hada_decode_normals` now take an icon as a texture, where it was
+  `HADA_ERR_FORMAT`: they pass every file on. To keep refusing it, ask `chitra_ico_count(bytes, len) > 0` first.
+- ⚠ **kiran**, **soorat** (and katachi through it) — the same: an icon file is now a picture. kiran had
+  it as *unknown*.
+- ⚠ **jalwa** (1.4.2) — a cover that is an icon now shows; it had none.
+- **aethersafha**, **mabda** (1.4.2) — nothing. Both ask for a PNG or a JPEG by signature first.
+
+A cursor's hotspot is the file's word and may lie outside the picture: hold it to the picture's size.
+
+### Verified
+
+- 963 generated pictures (every depth, short palettes, declared channels, longer headers, rows from the
+  top, masks and alphas of every kind, PNG, files of 2 to 8) against pixels worked out in Python from the
+  format: identical. ImageMagick agrees on the 441 that it reads as the format has them; it does not on
+  16 bpp, on longer headers, on rows from the top and on 32 bpp without alpha, and ADR 0017 has the bytes
+  that show it. Headless Chromium agrees on those too: on 696 of 760 pictures asked; on 56 it differs by one
+  reading of a V3 to V5 header, and 8 are larger than a directory can say.
+- The 35 pictures of 12 icons and cursors that came with other programs (LLVM, CMake, git-gui, Python's IDLE,
+  Neovim, VLC, Tauri and pdf.js among them), identical to ImageMagick; 30 that ffmpeg wrote and 18 whose
+  masks are cut, identical to Chromium.
+- 1,100 icons whose directories say wrong sizes, leave gaps, or have one or two entries that point anywhere:
+  Chromium refuses 69, each for an entry that points into the directory, and the other 1,031 are pixel for
+  pixel the same. The 72 pictures of 18 icons and cursors that were found on the machine, and 2,900 generated
+  files with right sizes, decode as they did while the size field was still believed; the checks above
+  were made then.
+- No change for the other formats: the decodes that the 19 suites and the four fuzz harnesses of 1.5.0 make,
+  2,743 and 5.3 million, were traced in both versions, and the pixels, the image's fields and the codes are
+  the same. A BMP decode executes 0.002 to 0.006 % fewer instructions than in 1.5.0 at 256×256, and a 2×2
+  one 7 % fewer; the times are the same within the noise of a busy machine.
+- 20 suites, 5,495 assertions, the same again in the stdlib-`sankoch` consumer shape; 29,447,128 fuzz
+  assertions under `--poison`. Of 67 planted faults in the new code 65 fail the new suite; the other two weaken
+  one guard, against an entry that points past the end of the file, whose answer the decoders repeat.
+- Copies of kii (10 suites), selah (3), hada (3) and mabda (2) with this bundle, before the size field was given
+  up and not run again since: all their decode suites pass but for kii's tripwire above. kii draws an icon, selah refuses one in its own words, hada takes one.
+- Nothing here has run on AGNOS or on hardware: everything above is x86_64 Linux.
 
 ## [1.5.0] - 2026-12-29 — a PNG at 16 bits per channel
 

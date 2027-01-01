@@ -1466,7 +1466,7 @@ fn main() {
     test_consumer_globals_do_not_reach_the_decoders();
     test_decoding_leaves_the_consumer_globals_alone();
     test_consumer_functions_stay_the_consumers();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

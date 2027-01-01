@@ -1,0 +1,723 @@
+# chitra — ICO / CUR decode fuzz harness (`cyrius fuzz`), 1.6.0, ADR 0017.
+#
+# The container is a directory that anybody can write anything into, over two
+# decoders with harnesses of their own. So this one is about the directory, the
+# DIB header as an icon has it, and the mask. Every case asserts:
+#
+#   1. SURVIVAL   — everything returns, whatever the bytes are.
+#   2. CONTRACT   — a refusal is 0 with a named ChitraErr, a picture is whole.
+#   3. ONE STORY  — the count, chitra_ico_entry, chitra_ico_decode_at and the
+#                   router agree: what decodes has a size, and it is that size;
+#                   the router's picture is the largest that has one, and its
+#                   refusal is that picture's own; no two pictures that can be
+#                   read share a byte of the file. Where each one ends is worked
+#                   out here a second time.
+#   4. THE PIXELS — of a plain DIB (40-byte header, BI_RGB, up to 24 bpp) that
+#                   decodes, the colours are what chitra_bmp_decode makes of the
+#                   same bytes behind a BITMAPFILEHEADER, and the alpha is the
+#                   mask, read here bit by bit, or opaque where it has no row.
+#                   A PNG is what chitra_png_decode makes of its bytes alone.
+#   5. ALONE      — whatever sizes the directory gives, and wherever one entry
+#                   points, the other pictures are the fixture's.
+#
+# No mode may be empty: each counts what it decoded and what it was refused
+# for, and main asserts on those counts (the 0.7.3 lesson).
+# Run under `cyrius fuzz --poison` (make fuzz / CI).
+
+include "src/lib.cyr"
+include "lib/assert.cyr"
+
+# ================================================================
+# Deterministic PRNG (LCG) — seeded per case so every failure reproduces.
+# ================================================================
+var _fuzz_state = 0;
+
+fn _fuzz_seed(s): i64 {
+    _fuzz_state = s;
+    return 0;
+}
+
+fn _fuzz_next(): i64 {
+    _fuzz_state = _fuzz_state * 6364136223846793005 + 1442695040888963407;
+    return (_fuzz_state >> 33) & 255;
+}
+
+fn _fuzz_next16(): i64 {
+    return _fuzz_next() * 256 + _fuzz_next();
+}
+
+fn _p16(p, v): i64 {
+    store8(p, v & 255);
+    store8(p + 1, (v >> 8) & 255);
+    return 0;
+}
+
+fn _p32(p, v): i64 {
+    _p16(p, v);
+    _p16(p + 2, v >> 16);
+    return 0;
+}
+
+fn _pbe32(p, v): i64 {
+    store8(p, (v >> 24) & 255);
+    store8(p + 1, (v >> 16) & 255);
+    store8(p + 2, (v >> 8) & 255);
+    store8(p + 3, v & 255);
+    return 0;
+}
+
+fn _g16(p): i64 { return load8(p) + load8(p + 1) * 256; }
+
+fn _g32(p): i64 { return _g16(p) + _g16(p + 2) * 65536; }
+
+# What the cases came to, by code; 0 is a picture. Asked at the end of a mode.
+var _seen: i64[128];
+
+fn _seen_clear(): i64 {
+    var i = 0;
+    while (i < 128) {
+        _seen[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+# ================================================================
+# The fixture: an icon of eight pictures, one for each depth, a 32-bpp one without
+# alpha, and a PNG. Sizes differ, so that the router's choice shows.
+# ================================================================
+var _fx = 0;
+var _fx_len = 0;
+var _FX_N = 8;
+
+fn _fx_dib(p, w, h, bpp, alpha): i64 {
+    _p32(p, 40);
+    _p32(p + 4, w);
+    _p32(p + 8, h * 2);
+    _p16(p + 12, 1);
+    _p16(p + 14, bpp);
+    var n = 40;
+    if (bpp <= 4) { n = n + (1 << bpp) * 4; }
+    if (bpp == 8) {                      # twelve colours: a whole palette is most of a file
+        _p32(p + 32, 12);
+        n = n + 48;
+    }
+    var stride = ((w * bpp + 31) / 32) * 4;
+    var total = n + (stride + ((w + 31) / 32) * 4) * h;
+    var i = 40;
+    while (i < total) {
+        store8(p + i, _fuzz_next());
+        if (bpp == 8) { if (i >= n) { if (i < n + stride * h) { store8(p + i, load8(p + i) % 12); } } }
+        i = i + 1;
+    }
+    if (bpp == 32) {
+        i = n + 3;
+        while (i < n + stride * h) {
+            if (alpha == 0) { store8(p + i, 0); }
+            i = i + 4;
+        }
+    }
+    return total;
+}
+
+fn _fx_chunk(p, type: cstring, data, n): i64 {
+    _pbe32(p, n);
+    memcpy(p + 4, type, 4);
+    if (n > 0) { memcpy(p + 8, data, n); }
+    _pbe32(p + 8 + n, crc32(p + 4, n + 4));
+    return 12 + n;
+}
+
+fn _fx_png(p, w, h): i64 {
+    crc32_init_table();
+    var rows = alloc((w * 4 + 1) * h);
+    var i = 0;
+    while (i < (w * 4 + 1) * h) {
+        if (i % (w * 4 + 1) != 0) { store8(rows + i, _fuzz_next()); }
+        i = i + 1;
+    }
+    var z = alloc(8192);
+    var zl = zlib_compress(rows, (w * 4 + 1) * h, z, 8192);
+    store64(p, 727905341920923785);      # 89 50 4E 47 0D 0A 1A 0A
+    var hd[16];
+    _pbe32(&hd, w);
+    _pbe32(&hd + 4, h);
+    store8(&hd + 8, 8);
+    store8(&hd + 9, 6);
+    store8(&hd + 10, 0);
+    store8(&hd + 11, 0);
+    store8(&hd + 12, 0);
+    var o = 8 + _fx_chunk(p + 8, "IHDR", &hd, 13);
+    o = o + _fx_chunk(p + o, "IDAT", z, zl);
+    return o + _fx_chunk(p + o, "IEND", z, 0);
+}
+
+fn _fx_make(): i64 {
+    _fuzz_seed(20270101);
+    var b = alloc(8192);
+    _p16(b + 2, 1);
+    _p16(b + 4, _FX_N);
+    var o = 6 + 16 * _FX_N;
+    var i = 0;
+    var n = 0;
+    while (i < _FX_N) {
+        if (i == 0) { n = _fx_dib(b + o, 9, 7, 1, 0); }
+        if (i == 1) { n = _fx_dib(b + o, 7, 5, 4, 0); }
+        if (i == 2) { n = _fx_dib(b + o, 5, 4, 16, 0); }
+        if (i == 3) { n = _fx_dib(b + o, 11, 6, 24, 0); }
+        if (i == 4) { n = _fx_dib(b + o, 6, 6, 32, 1); }
+        if (i == 5) { n = _fx_dib(b + o, 33, 2, 32, 0); }
+        if (i == 6) { n = _fx_dib(b + o, 10, 3, 8, 0); }
+        if (i == 7) { n = _fx_png(b + o, 8, 9); }
+        _p32(b + 6 + i * 16 + 8, n);
+        _p32(b + 6 + i * 16 + 12, o);
+        o = o + n;
+        store8(b + o, 255);              # two bytes behind each that are no picture's
+        store8(b + o + 1, 255);
+        o = o + 2;
+        i = i + 1;
+    }
+    _fx = b;
+    _fx_len = o;
+    return 0;
+}
+
+# A copy of the fixture that the case may spoil; every other one a cursor.
+fn _fx_copy(): i64 {
+    if (_fx == 0) { _fx_make(); }
+    var b = alloc(_fx_len);
+    memcpy(b, _fx, _fx_len);
+    _p16(b + 2, 1 + (_fuzz_next() & 1));
+    return b;
+}
+
+# 1 if one of the fixture's pictures begins at `off`.
+fn _fx_begins(off): i64 {
+    var i = 0;
+    while (i < _FX_N) {
+        if (_g32(_fx + 6 + i * 16 + 12) == off) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# ================================================================
+# The contract.
+# ================================================================
+var _ICO_BUDGET = 1048576;
+
+fn _ico_err(err, label): i64 {
+    assert(err != 0, label);
+    if (err == 0) { return 0; }
+    var code = chitra_err_code(err);
+    assert(code != CHITRA_OK, label);
+    assert(streq(chitra_err_name(code), "unknown error") == 0, label);
+    return code;
+}
+
+# 1 if a picture begins at byte `off` of the file, behind its c entries.
+fn _begins(buf, n, c, off): i64 {
+    if (off < 6 + c * 16) { return 0; }
+    if (off + 8 <= n) { if (load64(buf + off) == 727905341920923785) { return 1; } }
+    if (off + 4 > n) { return 0; }
+    var h = _g32(buf + off);
+    if (h == 40 || h == 52 || h == 56 || h == 108 || h == 124) { return 1; }
+    return 0;
+}
+
+# Where the picture at `off` ends: where the nearest other one begins, or with
+# the file.
+fn _ends(buf, n, c, off): i64 {
+    var end = n;
+    var j = 0;
+    var oj = 0;
+    while (j < c) {
+        oj = _g32(buf + 6 + j * 16 + 12);
+        if (oj > off) { if (oj < end) { if (_begins(buf, n, c, oj) == 1) { end = oj; } } }
+        j = j + 1;
+    }
+    return end;
+}
+
+fn _ico_same(a, b, label): i64 {
+    if (a == 0 || b == 0) { return 0; }
+    assert_eq(chitra_image_width(a), chitra_image_width(b), label);
+    assert_eq(chitra_image_height(a), chitra_image_height(b), label);
+    if (chitra_image_width(a) != chitra_image_width(b)) { return 0; }
+    if (chitra_image_height(a) != chitra_image_height(b)) { return 0; }
+    var n = chitra_image_width(a) * chitra_image_height(a) * 4;
+    assert_eq(memeq(chitra_image_pixels(a), chitra_image_pixels(b), n), 1, label);
+    return 0;
+}
+
+# The PNG at p, of n bytes, decoded as img: the same as from a file of its own. A
+# block of exactly n bytes, so that --poison has its redzone at the end.
+fn _ico_png(p, n, img, label): i64 {
+    var f = alloc(n);
+    memcpy(f, p, n);
+    var err = 0;
+    var ref = chitra_png_decode(f, n, &err);
+    assert(ref != 0, label);
+    _ico_same(img, ref, label);
+    return 0;
+}
+
+# Item 4 above, for the plain DIB at p of n bytes, decoded as img.
+fn _ico_pixels(p, n, img, label): i64 {
+    if (_g32(p) != 40) { return 0; }
+    if (_g32(p + 16) != 0) { return 0; }
+    var bpp = _g16(p + 14);
+    if (bpp > 24) { return 0; }
+    var w = chitra_image_width(img);
+    var h = chitra_image_height(img);
+    var used = _g32(p + 32);
+    if (bpp <= 8) { if (used == 0) { used = 1 << bpp; } }
+    var bits = 40 + used * 4;
+    assert(bits + ((w * bpp + 31) / 32) * 4 * h <= n, label);      # no colour from the next picture
+    var f = alloc(n + 14);
+    store8(f, 66);
+    store8(f + 1, 77);
+    _p32(f + 10, 14 + bits);
+    memcpy(f + 14, p, n);
+    var hh = _g32(p + 8);
+    var down = 0;
+    if (hh >= 2147483648) {
+        down = 1;
+        _p32(f + 14 + 8, 4294967296 - h);
+    } else { _p32(f + 14 + 8, h); }
+    var err = 0;
+    var ref = chitra_bmp_decode(f, n + 14, &err);
+    assert(ref != 0, label);
+    if (ref == 0) { return 0; }
+    var mask = p + bits + ((w * bpp + 31) / 32) * 4 * h;
+    var ms = ((w + 31) / 32) * 4;
+    var end = p + n - mask;              # what there is of the mask
+    var bit = 0;
+    var bad = 0;
+    var x = 0;
+    var y = 0;
+    var row = 0;
+    var want = 0;
+    var got = chitra_image_pixels(img);
+    var rgb = chitra_image_pixels(ref);
+    while (y < h) {
+        row = h - 1 - y;
+        if (down == 1) { row = y; }
+        x = 0;
+        while (x < w) {
+            want = 255;
+            bit = 0;
+            if ((row + 1) * ms <= end) { bit = (load8(mask + row * ms + x / 8) << (x % 8)) & 128; }
+            if (bit != 0) { want = 0; }
+            if (load8(got + 3) != want) { bad = bad + 1; }
+            if ((load32(got) & 16777215) != (load32(rgb) & 16777215)) { bad = bad + 1; }
+            got = got + 4;
+            rgb = rgb + 4;
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    assert_eq(bad, 0, label);
+    return 0;
+}
+
+# Everything that can be asked about (buf, n), and that the answers agree.
+fn _ico_contract(buf, n, label): i64 {
+    var err = 0;
+    var rerr = 0;
+    var c = chitra_ico_count(buf, n);
+    var routed = chitra_image_decode_budget(buf, n, _ICO_BUDGET, &rerr);
+    if (c == 0) {
+        assert(routed == 0, label);
+        assert_eq(_ico_err(rerr, label), CHITRA_ERR_SIGNATURE, label);
+        assert(chitra_ico_decode_at(0, buf, n, 0, _ICO_BUDGET, &err) == 0, label);
+        assert_eq(_ico_err(err, label), CHITRA_ERR_SIGNATURE, label);
+        assert_eq(chitra_ico_entry(buf, n, 0, 0, 0, 0, 0, 0), 0, label);
+        _seen[CHITRA_ERR_SIGNATURE] = _seen[CHITRA_ERR_SIGNATURE] + 1;
+        return 0;
+    }
+    assert(6 + c * 16 <= n, label);
+    var w = 0;
+    var h = 0;
+    var d = 0;
+    var i = 0;
+    var j = 0;
+    var kind = 0;
+    var img = 0;
+    var code = 0;
+    var best = 0;
+    var best_code = 0 - 1;
+    var oi = 0;
+    var ei = 0;
+    var readable: i64[16];
+    while (i < c && i < 16) {
+        err = 0;
+        kind = chitra_ico_entry(buf, n, i, &w, &h, &d, 0, 0);
+        readable[i] = kind;
+        img = chitra_ico_decode_at(0, buf, n, i, _ICO_BUDGET, &err);
+        code = 0;
+        if (img == 0) { code = _ico_err(err, label); }
+        _seen[code] = _seen[code] + 1;
+        # What is cut off says so before it is decoded, and the router passes over it.
+        if (code == CHITRA_ERR_TRUNCATED) { assert_eq(kind, 0, label); }
+        oi = _g32(buf + 6 + i * 16 + 12);
+        ei = _ends(buf, n, c, oi);
+        if (kind != 0) {
+            assert_eq(kind, load8(buf + 2), label);
+            assert(w > 0, label);
+            assert(h > 0, label);
+            assert(d > 0, label);
+            assert_eq(_begins(buf, n, c, oi), 1, label);
+            j = 0;                       # two that begin in different places end apart, by _ends
+            while (j < i) {
+                assert(readable[j] == 0 || _g32(buf + 6 + j * 16 + 12) != oi, label);
+                j = j + 1;
+            }
+            assert_eq(w * h * 4 > _ICO_BUDGET, code == CHITRA_ERR_BUDGET, label);
+            if (w * h > best) {
+                best = w * h;
+                best_code = code;
+            }
+        }
+        if (img != 0) {
+            assert_eq(err, 0, label);
+            assert(kind != 0, label);
+            assert_eq(chitra_image_width(img), w, label);
+            assert_eq(chitra_image_height(img), h, label);
+            assert_eq(chitra_image_channels(img), 4, label);
+            assert(chitra_image_pixels(img) != 0, label);
+            if (load8(buf + oi) != 0x89) { _ico_pixels(buf + oi, ei - oi, img, label); }
+            else { _ico_png(buf + oi, ei - oi, img, label); }
+        }
+        i = i + 1;
+    }
+    if (c <= 16) {
+        # The router: the largest that has a size. Of two that size the deeper one,
+        # so its code is compared only where it is the one remembered above.
+        if (best == 0) { assert(routed == 0, label); }
+        if (routed != 0) {
+            assert_eq(chitra_image_width(routed) * chitra_image_height(routed), best, label);
+            assert_eq(rerr, 0, label);
+        } else {
+            code = _ico_err(rerr, label);
+            assert(code != CHITRA_ERR_SIGNATURE, label);
+            if (best_code == CHITRA_ERR_BUDGET) { assert_eq(code, CHITRA_ERR_BUDGET, label); }
+        }
+    }
+    return 0;
+}
+
+# ---- 1. The magic and then anything ---------------------------------
+# A few entries with offsets that lie in the file, or nothing would ever begin.
+fn fuzz_ico_random(seed): i64 {
+    _fuzz_seed(seed);
+    var buf[512];
+    var n = 6 + (_fuzz_next16() % 506);
+    var i = 0;
+    while (i < n) {
+        store8(&buf + i, _fuzz_next());
+        i = i + 1;
+    }
+    _p16(&buf, 0);
+    _p16(&buf + 2, 1 + (_fuzz_next() & 1));
+    var c = 1 + _fuzz_next() % 4;
+    _p16(&buf + 4, c);
+    i = 0;
+    while (i < c && 6 + i * 16 + 16 <= n) {
+        var off = _fuzz_next16() % (n + 8);
+        _p32(&buf + 6 + i * 16 + 12, off);
+        _p32(&buf + 6 + i * 16 + 8, _fuzz_next16() % (n + 8));
+        if (_fuzz_next() % 4 != 0) {
+            if (off + 16 <= n && off >= 6 + c * 16) {
+                _p32(&buf + off, 40);
+                _p32(&buf + off + 4, 1 + _fuzz_next() % 12);
+                _p32(&buf + off + 8, 2 + 2 * (_fuzz_next() % 6));
+                _p16(&buf + off + 12, 1);
+            }
+            if (off + 20 <= n && off >= 6 + c * 16) {
+                _p16(&buf + off + 14, 1 << (_fuzz_next() % 6));
+                _p32(&buf + off + 16, 0);
+            }
+            if (off + 36 <= n && off >= 6 + c * 16) { _p32(&buf + off + 32, _fuzz_next() % 3); }
+        }
+        i = i + 1;
+    }
+    _ico_contract(&buf, n, "ico random bytes behind the magic");
+    return 0;
+}
+
+# ---- 2. Bytes of the fixture changed anywhere -----------------------
+fn fuzz_ico_mutate(seed, nmut): i64 {
+    _fuzz_seed(seed);
+    var b = _fx_copy();
+    var m = 0;
+    while (m < nmut) {
+        store8(b + _fuzz_next16() % _fx_len, _fuzz_next());
+        m = m + 1;
+    }
+    _ico_contract(b, _fx_len, "ico mutated fixture");
+    return 0;
+}
+
+# ---- 3. The directory rewritten -------------------------------------
+# One or two entries get an offset and a size near something: another entry's
+# edges, the directory's end, the file's.
+fn fuzz_ico_directory(seed): i64 {
+    _fuzz_seed(seed);
+    var b = _fx_copy();
+    var rounds = 1 + (_fuzz_next() & 1);
+    while (rounds > 0) {
+        var e = b + 6 + (_fuzz_next() % _FX_N) * 16;
+        var o = b + 6 + (_fuzz_next() % _FX_N) * 16;
+        var off = _g32(o + 12);
+        var size = _g32(o + 8);
+        var how = _fuzz_next() % 8;
+        var by = _fuzz_next() % 3;
+        if (how == 0) { off = off + by; }
+        if (how == 1) { off = off - by; }
+        if (how == 2) { off = off + size - by; }
+        if (how == 3) { off = 6 + 16 * _FX_N - by; }
+        if (how == 4) { size = _fx_len - off + by; }
+        if (how == 5) { size = size + 4294967296 - by * 1000; }
+        if (how == 6) { size = size - by; }
+        if (how == 7) { off = _fuzz_next16() % _fx_len; }
+        _p32(e + 12, off);
+        _p32(e + 8, size);
+        rounds = rounds - 1;
+    }
+    if (_fuzz_next() % 16 == 0) { _p16(b + 4, _fuzz_next() % 12); }
+    _ico_contract(b, _fx_len, "ico directory");
+    return 0;
+}
+
+# ---- 4. Sizes that are not so, and one entry that points anywhere ----
+# Every size in the directory is rewritten, and in three cases of four one entry's
+# offset. The other pictures are the fixture's all the same, and so is the one that
+# it points at, which belongs to the earlier of the two entries.
+var _alone = 0;                          # pictures compared
+
+fn fuzz_ico_alone(seed): i64 {
+    _fuzz_seed(seed);
+    var b = _fx_copy();
+    var i = 0;
+    while (i < _FX_N) {
+        var how = _fuzz_next() % 5;
+        var size = _g32(b + 6 + i * 16 + 8);
+        if (how == 0) { size = 0; }
+        if (how == 1) { size = size + 1 + _fuzz_next() % 5; }
+        if (how == 2) { size = size - 1 - _fuzz_next() % 5; }
+        if (how == 3) { size = _fuzz_next16() % _fx_len; }
+        if (how == 4) { size = _fuzz_next16() * 65536 + _fuzz_next16(); }
+        _p32(b + 6 + i * 16 + 8, size);
+        i = i + 1;
+    }
+    var stray = _fuzz_next() % _FX_N;
+    var off = _g32(b + 6 + stray * 16 + 12);
+    var at = off;
+    var which = _fuzz_next() % 4;
+    if (which == 1) { at = _g32(b + 6 + (_fuzz_next() % _FX_N) * 16 + 12); }
+    if (which == 2) { at = _fuzz_next16() % (_fx_len + 9); }
+    if (which == 3) { at = _fx_len + _fuzz_next16() * 65535; }
+    _p32(b + 6 + stray * 16 + 12, at);
+    var err = 0;
+    var img = 0;
+    var owner = 0;
+    i = 0;
+    while (i < _FX_N) {
+        if (i != stray) {
+            img = chitra_ico_decode_at(0, b, _fx_len, i, _ICO_BUDGET, &err);
+            owner = i;
+            if (stray < i) { if (at == _g32(b + 6 + i * 16 + 12)) { owner = stray; } }
+            if (owner == stray) {
+                assert(img == 0, "ico alone");
+                assert_eq(_ico_err(err, "ico alone"), CHITRA_ERR_ICO_ENTRY, "ico alone");
+                img = chitra_ico_decode_at(0, b, _fx_len, stray, _ICO_BUDGET, &err);
+            }
+            # A stray entry that hits the length of a header among the fixture's
+            # bytes does begin a picture there, and ends the one it lies in.
+            if (_begins(b, _fx_len, _FX_N, at) == 0 || _fx_begins(at) == 1) {
+                assert(img != 0, "ico alone");
+                _ico_same(img, chitra_ico_decode_at(0, _fx, _fx_len, i, _ICO_BUDGET, &err), "ico alone");
+                _alone = _alone + 1;
+            }
+        }
+        i = i + 1;
+    }
+    _ico_contract(b, _fx_len, "ico sizes and a stray entry");
+    return 0;
+}
+
+# ---- 5. The DIB header as an icon has it ----------------------------
+# One of the seven gets one or two header fields that something hangs on.
+fn fuzz_ico_dib(seed): i64 {
+    _fuzz_seed(seed);
+    var b = _fx_copy();
+    var p = b + _g32(b + 6 + (_fuzz_next() % 7) * 16 + 12);
+    var rounds = 1 + (_fuzz_next() & 1);
+    while (rounds > 0) {
+        var how = _fuzz_next() % 8;
+        var v = _fuzz_next();
+        if (how == 0) { _p32(p + 4, v % 40); }
+        if (how == 1) { _p32(p + 8, v % 40); }
+        if (how == 2) { _p32(p + 8, 4294967296 - 2 * (1 + v % 9)); }
+        if (how == 3) { _p16(p + 14, 1 << (v % 6)); }
+        if (how == 4) { _p32(p + 16, v % 7); }
+        if (how == 5) { _p32(p + 32, v % 20); }
+        if (how == 6) { _p32(p, 40 + 4 * (v % 22)); }
+        if (how == 7) { store8(p + v % 40, _fuzz_next()); }
+        rounds = rounds - 1;
+    }
+    _ico_contract(b, _fx_len, "ico DIB header");
+    return 0;
+}
+
+# ---- 6. Cut off at every length -------------------------------------
+fn fuzz_ico_truncate(): i64 {
+    _fuzz_seed(5);
+    var b = _fx_copy();
+    var n = 0;
+    while (n <= _fx_len) {
+        # A block of exactly n bytes, so that --poison has its redzone at the cut.
+        var c = alloc(n + 1);
+        memcpy(c, b, n);
+        _ico_contract(c, n, "ico truncation");
+        n = n + 1;
+    }
+    return 0;
+}
+
+# ---- 7. Budgets ------------------------------------------------------
+# A budget below what the picture needs is a refusal for 16 bytes; at it, none.
+fn fuzz_ico_budget(seed): i64 {
+    _fuzz_seed(seed);
+    var b = _fx_copy();
+    if (_fuzz_next() & 1) { store8(b + _fuzz_next16() % _fx_len, _fuzz_next()); }
+    var c = chitra_ico_count(b, _fx_len);
+    var i = _fuzz_next() % _FX_N;
+    var w = 0;
+    var h = 0;
+    var err = 0;
+    if (i >= c) { return 0; }
+    if (chitra_ico_entry(b, _fx_len, i, &w, &h, 0, 0, 0) == 0) { return 0; }
+    var u = alloc_used();
+    assert(chitra_ico_decode_at(0, b, _fx_len, i, w * h * 4 - 1, &err) == 0, "ico budget");
+    u = alloc_used() - u;
+    assert_eq(_ico_err(err, "ico budget"), CHITRA_ERR_BUDGET, "ico budget");
+    assert_eq(u, 16, "an ICO budget refusal costs 16 bytes");
+    _seen[CHITRA_ERR_BUDGET] = _seen[CHITRA_ERR_BUDGET] + 1;
+    err = 0;
+    if (chitra_ico_decode_at(0, b, _fx_len, i, w * h * 4, &err) == 0) {
+        assert(_ico_err(err, "ico budget") != CHITRA_ERR_BUDGET, "a budget that is enough");
+    } else { _seen[0] = _seen[0] + 1; }
+    return 0;
+}
+
+# ================================================================
+enum FuzzEpoch {
+    FUZZ_EPOCH = 512;
+}
+
+fn _fuzz_reclaim(): i64 {
+    #ifdef CYRIUS_POISON
+    var pz = poison_sweep();
+    if (pz > 0) { assert_eq(pz, 0, "poison_sweep() before alloc_reset: changed redzones"); }
+    #endif
+    alloc_reset();
+    _fx = 0;
+    return 0;
+}
+
+fn _fuzz_epoch(n): i64 {
+    if ((n % FUZZ_EPOCH) == 0) { _fuzz_reclaim(); }
+    return 0;
+}
+
+# The end of a mode: at least `want` pictures decoded, and the codes named here
+# came up, or the mode no longer does what it says.
+fn _mode_end(want, c1, c2, c3, label): i64 {
+    _fuzz_reclaim();
+    assert(_seen[0] >= want, label);
+    assert(_seen[c1] > 0, label);
+    assert(_seen[c2] > 0, label);
+    assert(_seen[c3] > 0, label);
+    print_num(_seen[0]);
+    println(label);
+    _seen_clear();
+    return 0;
+}
+
+fn main(): i64 {
+    _seen_clear();
+    _fuzz_seed(1);
+    var b = _fx_copy();
+    assert_eq(chitra_ico_count(b, _fx_len), _FX_N, "the fixture is an icon");
+    _ico_contract(b, _fx_len, "the fixture");
+    assert_eq(_seen[0], _FX_N, "every picture of the fixture decodes");
+    _fuzz_reclaim();
+    _seen_clear();
+
+    var seed = 1;
+    while (seed <= 100000) {
+        fuzz_ico_random(seed * 2654435761);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(1000, CHITRA_ERR_SIGNATURE, CHITRA_ERR_TRUNCATED, CHITRA_ERR_ICO_ENTRY,
+      " pictures out of 100000 cases of the magic and random bytes");
+
+    seed = 1;
+    while (seed <= 30000) {
+        fuzz_ico_mutate(seed * 97, 1 + seed % 6);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(100000, CHITRA_ERR_CRC, CHITRA_ERR_BMP_HEADER, CHITRA_ERR_ICO_ENTRY,
+      " pictures out of 30000 mutated icons of 8");
+
+    seed = 1;
+    while (seed <= 30000) {
+        fuzz_ico_directory(seed * 40503);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(100000, CHITRA_ERR_SIGNATURE, CHITRA_ERR_TRUNCATED, CHITRA_ERR_ICO_ENTRY,
+      " pictures out of 30000 rewritten directories");
+
+    seed = 1;
+    while (seed <= 20000) {
+        fuzz_ico_alone(seed * 6151);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(100000, CHITRA_ERR_BMP_HEADER, CHITRA_ERR_TRUNCATED, CHITRA_ERR_ICO_ENTRY,
+      " pictures out of 20000 directories of wrong sizes");
+    assert(_alone > 130000, "nearly all of 7 in 20000 compared with the fixture's");
+
+    seed = 1;
+    while (seed <= 30000) {
+        fuzz_ico_dib(seed * 733);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(100000, CHITRA_ERR_BMP_COMPRESSION, CHITRA_ERR_BMP_MASK, CHITRA_ERR_BMP_PALETTE,
+      " pictures out of 30000 rewritten DIB headers");
+
+    fuzz_ico_truncate();
+    _mode_end(1000, CHITRA_ERR_SIGNATURE, CHITRA_ERR_TRUNCATED, CHITRA_ERR_TRUNCATED,
+      " pictures out of the fixture cut at every length");
+
+    seed = 1;
+    while (seed <= 30000) {
+        fuzz_ico_budget(seed * 313);
+        _fuzz_epoch(seed);
+        seed = seed + 1;
+    }
+    _mode_end(20000, CHITRA_ERR_BUDGET, CHITRA_ERR_BUDGET, CHITRA_ERR_BUDGET,
+      " pictures out of 30000 budgets at the edge");
+
+    # 0 or 1, not how many: an exit status is one byte, and 256 failures read as none.
+    return assert_summary() != 0;
+}
+
+var exit_code = main();
+syscall(60, exit_code);

@@ -43,6 +43,10 @@ The realistic threats:
     as an attack surface — chitra rejects all of these outright. Progressive
     (SOF2) decodes since 1.4.0, behind its own work bound (below); 4-component
     files decode only through `chitra_jpeg_decode_cmyk`, as samples.
+- **Malformed ICO or CUR** (1.6.0) — a directory that lies: entries that point into the
+  directory, past the end of the file, into one another or a thousand times to one
+  picture, a count the file is too short for, sizes that the pictures contradict, and
+  a picture that would have a decoder call itself.
 - **Pathologically large output** — a small input declaring extreme dimensions,
   producing an output frame that exhausts the consumer's memory.
 
@@ -342,7 +346,7 @@ conformance, resource and defence-in-depth rather than exploit fixes:
   table's header has validated, so an empty segment costs nothing.
 - ✅ **A caller can bound one decode (0.6.1).** `chitra_image_decode_budget`
   refuses before beginning any decode whose RGBA8 output would exceed
-  `max_bytes`, at a cost of 16 bytes (128 for BMP). It bounds the **output**,
+  `max_bytes`, at a cost of 16 bytes (128 for a BMP file). It bounds the **output**,
   not the peak, and it does not cover sankoch's allocations — all stated on the
   function and in [ADR 0008](docs/adr/0008-byte-budget-as-shipped.md), because
   a memory guarantee that is not exact is not a guarantee.
@@ -355,7 +359,8 @@ conformance, resource and defence-in-depth rather than exploit fixes:
   amplification ratio still apply under any budget, so a small file still
   cannot buy a large decode.
 - ✅ **A caller can bound a process (1.4.0).** `chitra_image_decode_budget_via`,
-  `chitra_jpeg_decode_cmyk` and `chitra_png_decode_rgba16` (1.5.0) take a stdlib `Allocator`: every working buffer
+  `chitra_jpeg_decode_cmyk`, `chitra_png_decode_rgba16` (1.5.0) and
+  `chitra_ico_decode_at` (1.6.0) take a stdlib `Allocator`: every working buffer
   is returned to it before the call returns (all of them on a refusal), and
   `chitra_image_free` returns the image. Measured by a counting allocator in
   the suites and in the JPEG fuzzer on hostile input: two blocks live after a
@@ -603,6 +608,47 @@ in the LZW decompressor; the one memory finding was a prefix-chain guard set
 bytes) — unreachable in practice, since the longest real chain is ~4092, but a
 guard one looser than its buffer is a latent overflow, not a margin.
 
+### ICO and CUR (1.6.0)
+
+A container without a checksum, whose directory is entirely the file's word
+([ADR 0017](docs/adr/0017-ico-and-cur.md)). Its pictures go through the PNG and
+BMP guards above; these are the container's own:
+
+- ✅ **One level, never more.** An entry reaches the PNG or the BMP decoder, and
+  neither can come back to the container or to the router. An icon in an icon is a
+  DIB header that does not exist → `CHITRA_ERR_BMP_HEADER`.
+- ✅ **The weak magic is not believed by itself.** `00 00 01 00` is an icon only with
+  a whole directory of 1 to 1,024 pictures, one of which begins where it points.
+  Else → `CHITRA_ERR_SIGNATURE`.
+- ✅ **Where a picture begins is checked before it is read**: in the directory or where
+  an earlier entry's does → `CHITRA_ERR_ICO_ENTRY`, past the end →
+  `CHITRA_ERR_TRUNCATED`. It ends where the next one in the file begins, or with the
+  file. A decoder is handed those bytes and their length, and nothing of the file
+  around them.
+- ✅ **The pictures of a file share no byte**, so that decoding all of them is held
+  to the same output for each byte of the file as decoding one. Without it, 1,024
+  entries over one small 4096×4096 PNG would order 64 GB of decoding.
+- ✅ **A wrong entry takes nothing from the others**, unless it points at what reads as
+  a picture's header inside another one. That picture is then cut off: a file can
+  spoil itself, and nothing more.
+- ✅ **Size and depth come from the picture's own header**, and the budget is held
+  against those. The directory's are not read, nor is its size in bytes.
+- ✅ **Choosing costs no memory, and a bounded time**: the longest directory there
+  can be, 1,024 pictures, takes about 10 ms to choose from, and about 30 ms in the
+  worst order found, the last picture first (measured, x86_64, the decode of a 2×2
+  picture included). A PNG's chunks are walked by their lengths: 1.3 million empty
+  ones, 16 MB, take about 70 ms. All of it is twice that under a budget, which asks
+  first.
+- ⚠ **A cursor's hotspot is passed on unchecked.** It may lie outside the picture;
+  hold it to the picture's size before using it.
+
+ICO has had no audit of its own yet. What stands for it: the suite
+(`tests/tcyr/ico.tcyr`, each guard seen to fail it when removed, but for the one
+against an entry past the end, whose answer the decoders repeat; and every file cut
+at every length against an unmapped page), and a fuzz harness that holds the count,
+the entry, the decode and the router to one story, and the pictures beside a wrong
+entry to what they are without it.
+
 ## What chitra does NOT do
 
 For threat-modeling clarity, chitra has no:
@@ -643,7 +689,7 @@ We will:
 
 For format-specific issues (e.g. a known libpng / lodepng / stb_image / libjpeg
 vulnerability), please cite the CVE ID. If chitra inherits an issue by faithfully
-implementing the PNG, JPEG, BMP or GIF spec, the fix may involve hardening
+implementing the PNG, JPEG, BMP, GIF or ICO format, the fix may involve hardening
 chitra's parser beyond spec.
 
 ## Audit history
@@ -696,13 +742,14 @@ CI workflow at all.
   confirmed by decoding the same bytes with ImageMagick. Added the BMP-RLE and
   GIF amplification caps.
 
-  **With this report every decode path has been audited.**
+  **With this report every decode path of its time has been audited.** ICO and CUR
+  (1.6.0) came after the last one.
 
-> Coverage note: as of 0.5.3 every format has been audited, and both
+> Coverage note: as of 0.5.3 every format but ICO (1.6.0) has been audited, and both
 > hardening gates have been closed since 0.3.3. The fuzz gap
-> is closed — `make fuzz` drives all four public decode entries and the
-> format-sniffing router under `--poison` (11,185,700 assertions, 0 failures, at
-> 1.1.1), including JPEG entropy-segment mutation and the PNG scanline-
+> is closed — `make fuzz` drives the decode entries of every format and the
+> format-sniffing router under `--poison` (29,447,128 assertions, 0 failures),
+> including JPEG entropy-segment mutation and the PNG scanline-
 > and IDAT-stream-mutation modes added in 0.7.3; it runs in CI as of 0.7.3,
 > and asserts the documented
 > `(0, *err_out set)` failure contract as well as survival. Since 1.1.1 every
@@ -710,7 +757,7 @@ CI workflow at all.
 > because a small overflow into the next bump allocation does not crash and a
 > plain run cannot see it — and CI's fuzz step *is* `make fuzz`, one definition
 > rather than two loops over two harness sets. `make bench`
-> measures decode latency for all four formats with a committed CSV history. Note
+> measures decode latency for all five formats with a committed CSV history. Note
 > that benchmarks are a performance signal, **not** a security one — `make
 > test-all` and CI only *compile* the harness (`make bench-build`), never run
 > it, so a slow host cannot fail a correctness gate. See

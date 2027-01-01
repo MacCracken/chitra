@@ -1,18 +1,18 @@
 # chitra — Roadmap
 
-> **Last Updated**: 2026-12-29 (1.5.0)
+> **Last Updated**: 2027-01-01 (1.6.0)
 >
 > **Forward only.** What ships next, in what order, against what gates. What
 > already shipped is in [`../../CHANGELOG.md`](../../CHANGELOG.md), one entry
 > per release; volatile state (version, sizes, counts) is in
 > [`state.md`](state.md). Neither is repeated here.
 >
-> **Where things stand**: the public surface is frozen at 1.0.0 — 32 names
-> since 1.5.0 (29 at the freeze) in [`public-surface.md`](public-surface.md)
+> **Where things stand**: the public surface is frozen at 1.0.0 — 35 names
+> with ICO's three (29 at the freeze) in [`public-surface.md`](public-surface.md)
 > plus both record layouts, gated by `scripts/check-surface.sh`. PNG, JPEG
 > (baseline and progressive, the full T.81 § A.2 scan model, CMYK samples
-> through their own entry), BMP and GIF (first frame) are feature-complete for
-> their scope.
+> through their own entry), BMP, GIF (first frame) and ICO / CUR are
+> feature-complete for their scope.
 
 ## How a release is sized
 
@@ -30,7 +30,7 @@
 Every release runs the closeout pass in [`CLAUDE.md`](../../CLAUDE.md#closeout-pass-before-every-minormajor-bump);
 the ones below name only what is specific to them.
 
-## 1.5.x — maintenance
+## 1.6.x — maintenance
 
 Patch-sized, independent, any order.
 
@@ -57,6 +57,9 @@ Patch-sized, independent, any order.
   Cyrius's ~1 ns-per-operation floor; a combined lookahead that also yields the
   coefficient value (stb_image's "fast AC") is the next measurable entropy cut.
   The progressive driver calls a function per block per scan and is not tuned.
+- **An audit of `src/ico.cyr`** and the `icon` arms of `src/bmp.cyr`. Every other
+  decode path has had one line by line; this one has a review, its suite, its
+  planted faults and its fuzz harness.
 - **Downstream consumers green on 1.4.x.** mabda, kii, jalwa, aethersafha and
   crab pin `1.0.3`; selah is the first on 1.4.x. Re-pinning needs no manifest
   change, but four things are checked while doing it: kii's error mapping (a
@@ -89,7 +92,7 @@ sequenced. Recorded so the next cut starts from a list rather than from memory.
 
 Nothing here is planned. Listed so none of it is attempted as a minor.
 
-- **Renaming `chitra_image_seen_iend`** to match its four-format meaning (0.9.0
+- **Renaming `chitra_image_seen_iend`** to match its five-format meaning (0.9.0
   kept the name deliberately; kii calls it).
 - **Splitting `CHITRA_ERR_UNSUPPORTED`** into per-cause codes (0.9.0 documented
   rather than split it). Adding a code is additive — 1.0.1 added 35 in a
@@ -183,7 +186,7 @@ Boundaries on what chitra is. Not deferrals — nothing above will pull from thi
 list.
 
 - **Encoding** — chitra is **decode-only**. Encoded bytes → RGBA8, never the
-  reverse. No PNG/JPEG/GIF/BMP writer.
+  reverse. No PNG/JPEG/GIF/BMP/ICO writer. Writing `.ico` files is selah's.
 - **`BI_JPEG` / `BI_PNG` inside a BMP** — refused outright
   (`CHITRA_ERR_BMP_COMPRESSION`). Honouring it would have `chitra_bmp_decode`
   re-enter `chitra_jpeg_decode` / `chitra_png_decode`, and a decoder that can
@@ -223,7 +226,11 @@ list.
   would be additive — `ChitraImage` is append-only
   ([`public-surface.md`](public-surface.md)), so a new field plus accessor is a
   minor with an ADR — but nothing asks for it, so it stays out.
-- **ICO / CUR containers**, and bare DIBs with no `BITMAPFILEHEADER`.
+- **Bare DIBs with no `BITMAPFILEHEADER`**, on their own. Inside an ICO or a
+  CUR they decode.
+- **More than one level of container**, and animated cursors (`.ani`, a RIFF file
+  over `.cur` files) with it: a picture in an icon is a PNG or a DIB and nothing
+  else ([ADR 0017](../adr/0017-ico-and-cur.md)).
 - **2 bpp (Windows CE) and 64 bpp BMP**, and the `BI_CMYK` compressions.
 - **The GIF pixel aspect ratio byte** — non-square-pixel GIFs render unscaled,
   which is a transform question, not a decode one.

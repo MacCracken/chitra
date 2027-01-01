@@ -1,11 +1,23 @@
 # chitra — Current State
 
-> **Last refresh**: 2026-12-29 (1.5.0) | **Refresh cadence**: every release.
+> **Last refresh**: 2027-01-01 (1.6.0) | **Refresh cadence**: every release.
 > [`CLAUDE.md`](../../CLAUDE.md) is preferences / process / architecture
 > (durable); this file is **state** (volatile) — it is the home for the
 > version, sizes, and counts `CLAUDE.md` must not inline.
 
 ## Version
+
+**1.6.0** — cut 2027-01-01. ⭐ **ICO and CUR.** Three new frozen names (32 → 35):
+`chitra_ico_count`, `chitra_ico_entry`, `chitra_ico_decode_at`; one code, `CHITRA_ERR_ICO_ENTRY` (36); the
+router takes a fifth format and returns the largest picture of it
+([ADR 0017](../adr/0017-ico-and-cur.md)). Nothing moved for the other four formats: every decode that the
+19 suites and four fuzz harnesses of 1.5.0 make gives the same pixels and codes. 963 generated pictures and
+35 from other programs' files are right against the format, ImageMagick and Chromium. A review then found that
+the directory's size field was believed, so that one byte too much in it lost the next picture: it is not read
+any more, a picture ends where the next one begins, and 1,031 icons with wrong directories decode as in
+Chromium. ⚠ hada, kiran, soorat
+and jalwa pass any file on and will take icons as pictures when they move: the CHANGELOG has the list. ⛔ Not
+on AGNOS and not on hardware yet, and no audit of its own.
 
 **1.5.0** — cut 2026-12-29. ⭐ **A PNG at 16 bits per channel.** One new frozen name (31 → 32),
 `chitra_png_decode_rgba16`: every sample of a PNG as a little-endian u16, unrounded at depth 16 and
@@ -235,10 +247,12 @@ not a promise:
 Coverage at the freeze: **PNG** every spec-legal bit depth × colour type plus
 Adam7; **JPEG** JFIF baseline including the full T.81 § A.2 scan model;
 **BMP** with an empty deferral list; **GIF** first frame ([ADR 0005](../adr/0005-gif-first-frame-only.md)).
+ICO and CUR came after it ([ADR 0017](../adr/0017-ico-and-cur.md)).
 Four security audits, every format line-by-line reviewed.
 
-`chitra_version()` → **10500**. **4,621 test assertions** across **19 suites**,
-**12,362,108 fuzz assertions** under `--poison`, 20 benchmarks — 0 failures throughout.
+`chitra_version()` → **10600**. **5,495 test assertions** across **20 suites**,
+**29,447,128 fuzz assertions** under `--poison`, 22 benchmarks — 0 failures throughout
+(4,621 / 19 / 12,362,108 / 20 at 1.5.0).
 
 Released tags: 0.1.0, 0.2.0, 0.2.1, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.5.0,
 0.5.1, 0.5.2, 0.5.3, 0.6.0, 0.6.1, 0.7.0, 0.7.1, 0.7.2, 0.7.3, 0.8.0, 0.9.0,
@@ -386,10 +400,11 @@ BMP (0.4.0):
 Format-agnostic:
 
 - `chitra_image_decode(src, len, err_out)` → `ChitraImage*` — the
-  **signature-sniffing router** ([`jpeg.cyr:1840`](../../src/jpeg.cyr)): the
+  **signature-sniffing router** ([`jpeg.cyr:1849`](../../src/jpeg.cyr)): the
   8-byte PNG magic → `chitra_png_decode`; else the JPEG SOI marker →
   `chitra_jpeg_decode`; else the BMP `BM` magic → `chitra_bmp_decode`; else
-  the `GIF87a`/`GIF89a` magic → `chitra_gif_decode`; else
+  the `GIF87a`/`GIF89a` magic → `chitra_gif_decode`; else an ICO or CUR
+  directory → its largest picture; else
   **`0` with `*err_out` = `CHITRA_ERR_SIGNATURE`**.
   It does *not* fall through to the PNG decoder for unrecognized bytes — an
   unknown format is rejected at the router. The single entry a consumer
@@ -407,6 +422,11 @@ Format-agnostic:
 - `chitra_image_decode_budget_via(a, src, len, max_bytes, err_out)` (1.4.0) —
   the same, with every allocation from stdlib `Allocator` `a`; every working
   buffer is freed before it returns, and `chitra_image_free` frees the result.
+- `chitra_ico_count(src, len)`, `chitra_ico_entry(src, len, i, w_out, h_out,
+  bpp_out, x_out, y_out)` and `chitra_ico_decode_at(a, src, len, i, max_bytes,
+  err_out)` (1.6.0) — how many pictures an icon or cursor holds (0: it is
+  none), what picture `i` is, and that picture decoded, with the same allocator
+  and budget contract.
 - `chitra_png_decode_rgba16(a, src, len, max_bytes, err_out)` (1.5.0) — a PNG at
   16 bits per channel, 8 bytes per pixel, with the same allocator and budget
   contract on `w * h * 8`.
@@ -416,10 +436,10 @@ Shared:
 - `ChitraImage` accessors: `chitra_image_{width,height,pixels,channels,
   seen_iend,source_color_type,source_depth}`; `chitra_image_free` (frees an
   image from a `_via` / CMYK decode; a no-op for the global allocator's).
-- The full frozen list — 32 names, exactly the bundle's `chitra_*` functions — is
+- The full frozen list — 35 names, exactly the bundle's `chitra_*` functions — is
   [`public-surface.md`](public-surface.md), checked against `dist/chitra.cyr`
   by `scripts/check-surface.sh` on every `make lint`.
-- `chitra_version()` → **`10500`** (`major*10000 + minor*100 + patch`).
+- `chitra_version()` → **`10600`** (`major*10000 + minor*100 + patch`).
 - Error API: `chitra_err_new` / `chitra_err` / `chitra_err_code` /
   `chitra_err_detail` / `chitra_err_name` / `chitra_err_print_name` + enum
   `ChitraErrCode`.
@@ -675,22 +695,29 @@ GIF (0.5.0):
   made the transparent index **clear** when a later GCE revokes it, and put
   the amplification cap **before** the allocation it exists to prevent.
 
+ICO / CUR (1.6.0):
+
+- `ico.cyr` (346 L) — the directory and nothing else: which bytes are an icon,
+  where each picture begins and ends, its size out of its own header, the router's
+  choice, and the three public names. Allocates nothing. A picture goes to
+  `_chitra_png_decode_ctx` or to `bmp.cyr`'s `_chitra_bmp_decode_dib`, whose
+  `icon` flag is the DIB without a file header: half the height, the mask,
+  alpha at 32 bpp.
+
 Include chain: `lib.cyr` (74 L) pulls the stdlib set then
 `error.cyr` → `png_chunks.cyr` → `png_filter.cyr` → `png_color.cyr` →
 `png.cyr` → `jpeg_huffman.cyr` → `jpeg_idct.cyr` → `jpeg_markers.cyr` →
-`jpeg.cyr` → `bmp.cyr` → `gif_lzw.cyr` → `gif.cyr` (the order in
-`[lib].modules`). Domain-module total: **8,730 L** across 13 files (1.4.0:
-`jpeg_prog.cyr` is new — the progressive driver and its four scan decoders),
-plus
-`lib.cyr` (87 L).
+`jpeg.cyr` → `jpeg_prog.cyr` → `bmp.cyr` → `gif_lzw.cyr` → `gif.cyr` →
+`ico.cyr` (the order in `[lib].modules`). Domain-module total: **9,876 L** across
+14 files, plus `lib.cyr` (94 L).
 
 ## Sizes
 
-- `dist/chitra.cyr` — **~433 KB** (443,170 bytes / 9,435 lines at 1.5.0; 434,012 / 9,155 at 1.4.2; 434,077 / 9,155 at 1.4.1; 418,229 / 8,746 at 1.4.0; 339,306 / 7,034 at 1.3.1; `cyrius
+- `dist/chitra.cyr` — **~453 KB** (464,307 bytes / 9,922 lines with ICO; 443,170 / 9,435 at 1.5.0; 434,012 / 9,155 at 1.4.2; 434,077 / 9,155 at 1.4.1; 418,229 / 8,746 at 1.4.0; 339,306 / 7,034 at 1.3.1; `cyrius
   distlib` reports 6,991 code lines — the 1.1.1 repairs and their comments, and
   the longer `_CHITRA_` / `_chitra_` names of 1.1.2 and 1.1.3), regenerated by `cyrius distlib`
   (= `make dist`). This is the artifact consumers link, and since 1.2.0 its
-  **`chitra_*` functions are exactly the 32 frozen names** (31 through 1.4.x, 29 through 1.3.x) — everything internal
+  **`chitra_*` functions are exactly the 35 frozen names** (32 at 1.5.0, 31 through 1.4.x, 29 through 1.3.x) — everything internal
   is `_chitra_*` / `_CHITRA_*` — gated by `scripts/check-surface.sh` on every
   `make lint` against [`public-surface.md`](public-surface.md). Through 1.1.4 it
   exported 75 `chitra_*` names, 46 of them internal and listed as such.
@@ -711,7 +738,8 @@ plus
   them `_chitra_*` — the frozen 29 untouched, and no consumer called any of them;
   **1.4.0 adds two frozen names** (`chitra_image_decode_budget_via`,
   `chitra_jpeg_decode_cmyk`) and appends `alloc`@56 to `ChitraImage`, moving no
-  offset; **1.5.0 adds one** (`chitra_png_decode_rgba16`) and nothing else.
+  offset; **1.5.0 adds one** (`chitra_png_decode_rgba16`) and nothing else;
+  **ICO adds three** and an error code (`CHITRA_ERR_ICO_ENTRY`, 36).
   Consumers re-pin mechanically.
 - `dist/chitra.deps` — **absent since 1.4.2**: distlib credits its last leaf, `string`, to sankoch
   and removes an empty sidecar. How it got there: ⭐ **3 → 1 at 1.1.0**: sankoch is a named dep now, so it is not a
@@ -740,7 +768,7 @@ plus
   ⚠ Through 6.6.2, an unused include in `src/lib.cyr` was not free and not
   local. At 6.6.20 it costs only chitra's own builds — `assert`, `bench`,
   `fmt`, `io` and `str` are still included and called by nothing in `src/`.
-- `build/chitra_smoke` — **~361 KB** (369,376 bytes at 1.5.0; 365,280 at 1.4.2, 12,808 with `CYRIUS_DCE=1`; 397,128 at 1.4.1; 384,840 at 1.4.0; 352,024 bytes at 1.2.1 on cyrius 6.7.18
+- `build/chitra_smoke` — **~369 KB** (377,616 bytes with ICO, 12,808 with `CYRIUS_DCE=1`; 369,376 at 1.5.0; 365,280 at 1.4.2, 12,808 with `CYRIUS_DCE=1`; 397,128 at 1.4.1; 384,840 at 1.4.0; 352,024 bytes at 1.2.1 on cyrius 6.7.18
   with the sankoch 2.8.9 `zlib` profile; 347,912 at 1.1.1 on 6.7.9, 343,776 at 1.1.0, 803,448 at 1.0.4 with the
   full bundle, 597,256 on 6.6.2, 601,408 on 6.5.35), built from
   `programs/smoke.cyr` (19 L) via `make build`; **36,680 B** with
@@ -755,7 +783,7 @@ plus
 ## Tests + bench
 
 - `make test` (globs `tests/tcyr/*.tcyr`; each is a standalone `main()`) →
-  **4,621 assertions, all pass** across 19 suites (4,463 / 18 at 1.4.2; 4,018 / 14 at 1.3.1; 3,086 at 1.1.0; the
+  **5,495 assertions, all pass** across 20 suites (4,621 / 19 at 1.5.0; 4,463 / 18 at 1.4.2; 4,018 / 14 at 1.3.1; 3,086 at 1.1.0; the
   1.1.1 sweep added a cell for every guard a test could not previously see):
   - `alloc_reset.tcyr` — **22** (1.0.2). The
     [architecture/005](../architecture/005-alloc-reset-sankoch-hazard.md)
@@ -766,6 +794,13 @@ plus
     because it calls `alloc_reset()`: run inside another suite it would rewind
     an arena that suite's fixtures live in. BMP/JPEG/GIF are deliberately not
     covered — none touch sankoch, so none ever had the hazard.
+  - `ico.tcyr` — **869** (1.6.0). Which bytes are an icon, size and depth
+    from the picture and not from the directory, every depth and every length of
+    header with its mask written out by hand, alpha or the mask at 32 bpp, masks
+    that end early, sizes that are wrong, one entry that points at every byte of
+    the file in turn while the others stay what they were, the router's choice,
+    budgets to the byte, a caller's `Allocator` refusing at every step, and files
+    cut at every length with an unmapped page behind them.
   - `gif.tcyr` — **772** (signature, plain / interlaced 4×4 and 8×8 /
     transparent / animated-first-frame fixtures with **every pixel asserted**,
     the no-image and bad-min-code-size rejections, a truncation sweep, the
@@ -858,7 +893,7 @@ plus
     and allocator.
   - `jpeg_upsample.tcyr` — **56** (1.4.0). Each fancy filter and each box
     fallback, byte-identical to `djpeg`.
-  - `surface.tcyr` — **178** (0.9.0). The frozen surface itself: every
+  - `surface.tcyr` — **183** (0.9.0). The frozen surface itself: every
     `ChitraImage` offset pinned individually so a reordering that looks
     harmless in source fails a test, `ChitraErr`'s GpuErr-compatible layout,
     the error-name strings, the four signature predicates accepting their own
@@ -882,7 +917,8 @@ plus
   the ImageMagick-encoded fixtures live inside `jpeg.tcyr` / `png.tcyr`, so
   a green `make test` *is* the reference cross-check.
 - `make fuzz` (every `fuzz/*.fcyr` under **`--poison`**, exactly what CI runs —
-  1.1.1, C-7) → **12,130,693 assertions, 0 failures** at 1.4.0: PNG 3,344,316,
+  1.1.1, C-7) → **29,447,128 assertions, 0 failures** with ICO: PNG 3,575,731,
+  JPEG 3,929,432, BMP 3,441,177, GIF 1,415,768, ICO 17,085,020. 12,130,693 at 1.4.0: PNG 3,344,316,
   JPEG 3,929,432 (3,447,819 before its progressive and CMYK modes), BMP
   3,441,177, GIF 1,415,768. 1.1.4 added the last three
   paths no harness reached — PNG's unknown-critical-chunk abort (`fuzz_png`
@@ -916,6 +952,14 @@ plus
   byte sequence) and *contract* (failure returns 0 **and** sets `*err_out`;
   success leaves it 0) — the second being what a crash-only fuzzer misses,
   and what matters because mabda maps `ChitraErr` onto `GpuErr`.
+  - `fuzz_ico.fcyr` (723 L, 1.6.0) — the directory, the DIB header as an
+    icon has it, and the mask; the pictures' own formats have the other four. It
+    holds the count, the entry, the decode and the router to one story, works out
+    for itself where each picture ends, and holds a plain DIB's pixels to
+    `chitra_bmp_decode` and to its mask, read bit by bit, a PNG's to
+    `chitra_png_decode`, and the pictures beside wrong sizes and a stray entry to
+    the fixture's. Each mode asserts on how many pictures it decoded and on the
+    codes it met.
   - `fuzz_png.fcyr` (559 L) — random bytes, **valid signature + random chunk
     stream**, bit-flipped fixture, full truncation sweep, degenerate lengths.
   - `fuzz_jpeg.fcyr` (1,803 L) — the same shapes plus **entropy-segment-only
@@ -924,7 +968,7 @@ plus
     self-check asserting its fixtures decode and its entropy span is wide
     enough to mutate — the first draft silently exercised a 4-byte span, and
     a harness that no-ops is worse than none.
-- `make bench` (= `cyrius bench tests/bcyr/chitra.bcyr`) → **17 benchmarks**,
+- `make bench` (= `cyrius bench tests/bcyr/chitra.bcyr`) → **22 benchmarks** (17 until 1.5.0's three and ICO's two),
   ~2 s (12 in 0.3.3, +3 BMP in 0.4.0, +1 BMP RLE in 0.5.1, +1 GIF in 0.5.0 — the GIF case carries a
   small greedy **LZW encoder**, because a benchmark built from literal codes
   alone would never make the decoder walk a dictionary chain). The harness **generates its
@@ -988,25 +1032,27 @@ path in the library (no chroma planes, no upsample, no color convert).
 
 ## Quality gates
 
-All green at 1.5.0 on cyrius 6.7.24 + sankoch 2.10.2, but for the rows that say otherwise:
+All green with ICO in the tree, on cyrius 6.7.24 + sankoch 2.10.2, but for the rows that say otherwise:
 
 | gate | command | result |
 |---|---|---|
-| link check | `make build` | OK, 369,376 bytes (12,808 with `CYRIUS_DCE=1`), no warnings |
-| tests | `make test` | 4,621/4,621, 0 failures, 19 suites |
-| fuzz | `make fuzz` (`--poison`) | 12,362,108/12,362,108, 0 failures (1.5.0: PNG gains a mode that holds `chitra_png_decode_rgba16` to the 8-bit entry; 1.4.0: JPEG gains a progressive and a CMYK mode, each through a counting `Allocator`) |
-| bench | `make bench` / `make bench-build` | 20 benchmarks, fixtures self-verified, ~2 s; CI compiles the harness (`bench-build`, 1.1.1) but does not run it |
+| link check | `make build` | OK, 377,616 bytes (12,808 with `CYRIUS_DCE=1`), no warnings |
+| tests | `make test` | 5,495/5,495, 0 failures, 20 suites |
+| fuzz | `make fuzz` (`--poison`) | 29,447,128/29,447,128, 0 failures, 5 harnesses (1.5.0: PNG gains a mode that holds `chitra_png_decode_rgba16` to the 8-bit entry; 1.4.0: JPEG gains a progressive and a CMYK mode, each through a counting `Allocator`) |
+| bench | `make bench` / `make bench-build` | 22 benchmarks, fixtures self-verified, ~2 s; CI compiles the harness (`bench-build`, 1.1.1) but does not run it |
 | lint | `make lint` | 0 warnings and 0 untracked deferrals (`--strict-deferrals` on since 1.1.1); lint's own exit status is gated |
 | fmt | `make fmt-check` | clean |
 | vet | `make vet` | 1 dep, 0 untrusted, 0 missing |
 | version | `make version-check` | consistent across VERSION, cyrius.cyml, CHANGELOG.md, README.md, `chitra_version()` and every `chitra_version()` claim in this file; fails closed on a missing or restyled README line (1.1.1) |
 | dist | `make dist` + `cyrius check --with-deps dist/chitra.cyr` | compiles clean; no sidecar |
 | lock | CI: `cyrius deps --locked`, then `git diff --exit-code cyrius.lock` | fails on a missing, stale, re-pointed or rewritten lock (1.1.1, C-28); `cyrius deps --verify` 32/32 locally |
+| oracle, ICO | out-of-tree | 963 generated pictures against Python; 441 of them ImageMagick reads as the format has them, and is identical; Chromium on 808 single pictures, 744 identical ([ADR 0017](../adr/0017-ico-and-cur.md) explains both differences); 35 pictures of 12 real files identical to ImageMagick. Since the size field is not read: 1,100 icons with wrong directories, 1,031 identical to Chromium and 69 that it refuses; 72 pictures of 18 real files and 2,900 generated files with right sizes decode as before it |
 | oracle | out-of-tree, 53-file corpus | 52/52 decodable files byte-identical to 1.1.0 (and so to 1.0.3@6.6.2); `jpg_q5.jpg` now refuses as `JPEG_MODE`. Exact vs `djpeg -nosmooth` / ImageMagick except BMP 565/555 bit replication (ffmpeg exact). Not re-run at 1.2.1 or 1.3.0; a generated 32-file corpus (every format, the progressive and q5 refusals) is byte-identical across 6.7.12 + 2.8.7 → 6.7.18 + 2.8.9 instead. **1.3.0**: nine large ImageMagick PNGs — RGB8 3000×2000, RGBA16 / grey16 / grey+alpha8 / palette8 at 4096×4096, Adam7 RGB8 2600² and RGB16 3000², and grey8 4096×4095 / 4096×4096 on either side of 16 MiB — all byte-identical to `magick … rgba:-`; 1.2.1 refused all but the 4096×4095 control as code 35. **1.3.1**: the same nine plus a 4096×4096 RGBA16 Adam7 file and two files re-chunked as a single IDAT, all still byte-identical after the in-place unfilter and the single-IDAT path |
-| consumer shape | `make consumer-shape` (1.1.4) | every suite (19, 4,621 assertions) rebuilt with the stdlib `"sankoch"` leaf — the full 2.10.2 bundle of chitra's 6.7.24 pin — in place of the zlib profile; the shape kii / mabda / aethersafha link. Fails on a 6.7.9 pin (stdlib sankoch 2.8.3), at exactly the png-3 floor cells |
+| consumer shape | `make consumer-shape` (1.1.4) | every suite (20, 5,495 assertions) rebuilt with the stdlib `"sankoch"` leaf — the full 2.10.2 bundle of chitra's 6.7.24 pin — in place of the zlib profile; the shape kii / mabda / aethersafha link. Fails on a 6.7.9 pin (stdlib sankoch 2.8.3), at exactly the png-3 floor cells |
+| downstream, ICO | copies of kii, selah, hada and mabda with this bundle, before the size field was given up (not run again) | their decode suites pass (10, 3, 3 and 2), but for the kii cell that holds codes 36–98 to have no name, which is there to be tripped. mabda on 6.7.24, not on its own 6.8.0 pin, which is not installed here. kiran, soorat, voyager, crab, jalwa and aethersafha were read, not built |
 | downstream | scratch kii + three consumer shapes against this tree (not re-run at 1.2.1, 1.3.0 or 1.3.1) | kii builds; its 5 suites (599 assertions) and 1 M-iteration decode + `alloc_reset()` fuzz pass. No-sankoch, stdlib-`sankoch` and own-`[deps.sankoch]` consumers each link exactly one sankoch bundle and decode correctly |
 | anchors | `./scripts/check-anchors.sh --suspect` | **96** anchors, 0 suspicious. Since 1.1.1 (C-36) it also flags a citation that lands on a comment-only line (COMMENT) or away from the backticked identifier it names (IDENT), and **exits 1** when anything is flagged; CHANGELOG.md is excluded alongside `docs/audit/`. ⚠ It still cannot know what an uncited line was meant to say — a citation to a real code line naming no identifier is only checked for landing on code |
-| surface | `./scripts/check-surface.sh` | the bundle's `chitra_*` functions are exactly the 32 frozen (31 through 1.4.x, 29 through 1.3.x; 1.2.0 made it an equality); 37 `ChitraErrCode` members, each named and value-pinned (1.1.1, C-9); 152 top-level globals and 205 functions at 1.4.0, every one chitra-prefixed. Run by CI since 1.0.3 (B-9) |
+| surface | `./scripts/check-surface.sh` | the bundle's `chitra_*` functions are exactly the 35 frozen (32 at 1.5.0, 31 through 1.4.x, 29 through 1.3.x; 1.2.0 made it an equality); 38 `ChitraErrCode` members, each named and value-pinned (1.1.1, C-9); 155 top-level globals and 244 functions, every one chitra-prefixed. Run by CI since 1.0.3 (B-9) |
 
 `make version-check` gained a fifth check at 0.3.2: it now packs `VERSION`
 as `major*10000 + minor*100 + patch` and diffs it against the literal parsed
@@ -1029,7 +1075,8 @@ and it is exactly what drifted in 0.3.1.
   which dropped `args`, `flags` and `vec` — declared and referenced nowhere,
   and billed to every consumer because `cyrius deps` treats the dist sidecar as
   authoritative. Resolved by `cyrius deps` into `lib/`.
-- **Consumers** (external): ⚠ **five repos carry a `[deps.chitra]`**, not two —
+- **Consumers** (external): ⚠ **eleven repos carry a `[deps.chitra]`** by
+  2027-01-01 (pins below). The five of 1.0.x:
   **mabda** (`gpu_texture_load_png` — a plain dist dep, no C shim;
   `ChitraErr` ⇒ `GpuErr`), **kii**, **jalwa**, **aethersafha** and **crab**.
   kii consumes chitra back: its v1.2.0 PNG re-fold deleted its own decoder and
@@ -1037,10 +1084,9 @@ and it is exactly what drifted in 0.3.1.
   kii's `src/png.cyr` with **no live dependency** — bugfixes are manual
   backports in both directions. Every name any of the five calls is inside the
   frozen 29.
-- **Downstream pins** (chitra does not push, and no pin auto-follows): as of
-  2026-10-15 all five — mabda, kii, jalwa, aethersafha, crab — pin
-  `tag = "1.0.3"`, one behind 1.0.4. aethersafha's `path = "../chitra"` is now
-  commented out, so its tag is live again.
+- **Downstream pins** (chitra does not push, and no pin auto-follows), read
+  2027-01-01: `1.5.0` in hada, kiran and voyager; `1.4.2` in aethersafha, crab,
+  jalwa, katachi, kii, mabda (`scope = "test"`), selah and soorat.
 
   Every cut since 0.3.1 has been ABI-additive — nothing removed, no offset
   moved — so the bumps are mechanical. ⭐ Re-pinning to 1.1.0 needs no

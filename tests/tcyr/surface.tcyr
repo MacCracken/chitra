@@ -1261,10 +1261,11 @@ fn test_error_code_values_are_frozen() {
     _sf_frozen_code(CHITRA_ERR_BMP_MASK, 33, "CHITRA_ERR_BMP_MASK is frozen at 33");
     _sf_frozen_code(CHITRA_ERR_BUDGET, 34, "CHITRA_ERR_BUDGET is frozen at 34");
     _sf_frozen_code(CHITRA_ERR_INFLATE_LIMIT, 35, "CHITRA_ERR_INFLATE_LIMIT is frozen at 35");
+    _sf_frozen_code(CHITRA_ERR_ICO_ENTRY, 36, "CHITRA_ERR_ICO_ENTRY is frozen at 36");
     _sf_frozen_code(CHITRA_ERR_OTHER, 99, "CHITRA_ERR_OTHER is frozen at 99");
     # Everything between the last assigned code and the catch-all is unassigned.
     # A value here that has a name is a new code nobody added to this table.
-    var c = 36;
+    var c = 37;
     while (c < 99) {
         assert_streq(chitra_err_name(c), "unknown error",
           "an unassigned code has no name (pin a new ChitraErrCode above)");
@@ -1275,7 +1276,7 @@ fn test_error_code_values_are_frozen() {
 
 fn test_signature_predicates_are_reachable_and_exclusive() {
     # kii calls both of these directly. Each must accept its own format and
-    # reject the other three, or the router's dispatch order would be load-
+    # reject the others, or the router's dispatch order would be load-
     # bearing in a way no caller could see.
     var lo = 0;
     var p = fx_sf_png8(&lo);
@@ -1292,6 +1293,11 @@ fn test_signature_predicates_are_reachable_and_exclusive() {
     assert_eq(chitra_gif_check_signature(g, l3), 1, "gif predicate accepts GIF");
     assert_eq(chitra_bmp_check_signature(b, l4), 1, "bmp predicate accepts BMP");
     assert_eq(chitra_bmp_check_signature(g, l3), 0, "bmp predicate rejects GIF");
+    # 1.6.0: the count is ICO's predicate. Its own files are in ico.tcyr.
+    assert_eq(chitra_ico_count(p, lo), 0, "a PNG is no icon");
+    assert_eq(chitra_ico_count(j, l2), 0, "a JPEG is no icon");
+    assert_eq(chitra_ico_count(g, l3), 0, "a GIF is no icon");
+    assert_eq(chitra_ico_count(b, l4), 0, "a BMP is no icon");
     return 0;
 }
 
@@ -1312,7 +1318,7 @@ fn main(): i64 {
     test_error_code_values_are_frozen();
     test_signature_predicates_are_reachable_and_exclusive();
     test_version_is_packed_consistently();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

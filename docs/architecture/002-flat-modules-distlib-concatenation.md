@@ -15,20 +15,21 @@ consumer links directly (there is no CLI — chitra is a library; see
 source tree obeys one rule:
 
 > **Stdlib `include` directives appear in exactly one file: `src/lib.cyr`. The
-> **twelve** domain modules — `error.cyr`, `png_chunks.cyr`, `png_filter.cyr`,
+> **fourteen** domain modules — `error.cyr`, `png_chunks.cyr`, `png_filter.cyr`,
 > `png_color.cyr`, `png.cyr`, `jpeg_huffman.cyr`, `jpeg_idct.cyr`,
-> `jpeg_markers.cyr`, `jpeg.cyr`, `bmp.cyr`, `gif_lzw.cyr`, `gif.cyr` — are
+> `jpeg_markers.cyr`, `jpeg.cyr`, `jpeg_prog.cyr`, `bmp.cyr`, `gif_lzw.cyr`,
+> `gif.cyr`, `ico.cyr` — are
 > FLAT: they carry no `include` lines at all.**
 
 `src/lib.cyr` is the single include chain ([`../../src/lib.cyr`](../../src/lib.cyr)):
 it pulls the stdlib (`string`, `fmt`, `alloc`, `str`, `io`, `syscalls`,
 `assert`, `bench`), then sankoch's zlib profile (`lib/sankoch-zlib.cyr`), and then
-the twelve domain modules (five PNG + four JPEG + BMP + two GIF) in dependency order. That file is what the smoke build
+the fourteen domain modules (five PNG + five JPEG + BMP + two GIF + ICO) in dependency order. That file is what the smoke build
 (`programs/smoke.cyr` → `build/chitra_smoke`, `make build`) compiles to prove the
 whole chain parses; it is **not** itself part of the distributed bundle.
 
 A `grep -n include src/*.cyr` shows every `include` living in `lib.cyr` and none
-in the twelve domain modules. That is the invariant, made visible.
+in the fourteen domain modules. That is the invariant, made visible.
 
 ## How `cyrius distlib` uses it
 

@@ -606,7 +606,7 @@ fn main(): i64 {
     test_via_refusal_returns_everything();
     test_via_zero_is_global_and_free_is_a_noop_there();
     test_ctx_slot_bound_refuses();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

@@ -593,7 +593,7 @@ fn main(): i64 {
     test_ck_undefined_transform_declined();
     test_ck_budget();
     test_ck_via_allocator();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

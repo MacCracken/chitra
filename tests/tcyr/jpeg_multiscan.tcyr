@@ -10455,7 +10455,7 @@ fn main(): i64 {
     test_ms_component_decoded_twice_rejected();
     test_ms_component_never_decoded_rejected();
     test_ms_scan_with_zero_components_rejected();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

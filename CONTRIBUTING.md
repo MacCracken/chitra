@@ -107,8 +107,9 @@ RLE and masks), `budget.tcyr` (byte-budget refusals and their allocation cost),
 `error.tcyr` (error paths), `gif.tcyr` (GIF + LZW), `interlace.tcyr` (Adam7),
 `jpeg.tcyr` (baseline JPEG decode + reject paths), `jpeg_multiscan.tcyr`
 (§ A.2 multi-scan / partially interleaved), `jpeg_noninterleaved.tcyr`
-(§ A.2.2), `png.tcyr` (the core PNG decode matrix), `stream_end.tcyr`
-(`seen_iend` on all four formats), `subbyte.tcyr` (1/2/4-bit
+(§ A.2.2), `ico.tcyr` (ICO and CUR: the directory, the masks, the router's
+choice), `png.tcyr` (the core PNG decode matrix), `stream_end.tcyr`
+(`seen_iend` on PNG, JPEG, BMP and GIF), `subbyte.tcyr` (1/2/4-bit
 grayscale/palette), or `surface.tcyr` (record offsets, error names, the frozen
 accessors). The suites are globbed by `make test`; each is a standalone
 `main()`. The current baseline is **3,086 assertions across 13 suites** — PRs that
@@ -118,12 +119,11 @@ Confirm the count with `make count-assertions`.
 Beyond the suites, two harness kinds exist and are worth running before you
 send a decode change:
 
-- `make fuzz` — `fuzz/*.fcyr`, ~2.6 M adversarial decode cases / 10,732,113
-  assertions across four
-  harnesses (PNG, JPEG, BMP, GIF — one per format). Asserts
+- `make fuzz` — `fuzz/*.fcyr`, 29,447,128 assertions across five
+  harnesses (PNG, JPEG, BMP, GIF, ICO — one per format). Asserts
   **both** survival and the documented `(0, *err_out set)` failure contract.
   A new decode path should gain a case here.
-- `make bench` — `tests/bcyr/chitra.bcyr`, 17 decode benchmarks. It generates
+- `make bench` — `tests/bcyr/chitra.bcyr`, 22 decode benchmarks. It generates
   its fixtures at 256×256 and decode-verifies each before timing it, so if you
   change the generator, keep the verification honest. Record with
   `make bench-record`; numbers are host-dependent, so compare within a host.
@@ -132,7 +132,7 @@ send a decode change:
 > four formats, every deferral paid off, every path audited, the full T.81
 > § A.2 scan model, and the **public API + ABI freeze at 1.0.0**. That last one
 > changes what a contribution costs: anything touching the
-> [29 frozen names](docs/development/public-surface.md) or either record layout
+> [frozen names](docs/development/public-surface.md) or either record layout
 > now needs a **major bump and an ADR**, and `make lint` will tell you if your
 > change moved the surface before you find out the hard way. Everything else is
 > as open as it was.
@@ -170,8 +170,9 @@ send a decode change:
 - **`[lib].modules` order in `cyrius.cyml` is dependency order:** `error.cyr` →
   `png_chunks.cyr` → `png_filter.cyr` → `png_color.cyr` → `png.cyr` →
   `jpeg_huffman.cyr` → `jpeg_idct.cyr` → `jpeg_markers.cyr` → `jpeg.cyr` →
-  `bmp.cyr` → `gif_lzw.cyr` → `gif.cyr` (`gif_lzw.cyr` is a frame-independent
-  leaf and must precede `gif.cyr`, which drives it). Don't reorder casually.
+  `jpeg_prog.cyr` → `bmp.cyr` → `gif_lzw.cyr` → `gif.cyr` → `ico.cyr`
+  (`gif_lzw.cyr` is a frame-independent leaf and must precede `gif.cyr`, which
+  drives it; `ico.cyr` hands its pictures to `png.cyr` and `bmp.cyr`). Don't reorder casually.
 - **Re-run `make dist` after touching module order or any domain module**, and
   confirm `dist/chitra.cyr` still compiles. The rationale lives in
   [`docs/architecture/002-flat-modules-distlib-concatenation.md`](docs/architecture/002-flat-modules-distlib-concatenation.md).

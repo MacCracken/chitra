@@ -9528,7 +9528,7 @@ fn main() {
     test_bmp_zero_offset_skips_the_colour_table();
     test_bmp_os2_huffman_refused_as_compression();
     test_bmp_wide_mask_fields_scale_like_imagemagick();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 var exit_code = main();
 syscall(60, exit_code);

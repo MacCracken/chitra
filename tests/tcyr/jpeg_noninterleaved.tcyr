@@ -3300,7 +3300,7 @@ fn main(): i64 {
     test_ni_partial_scan_now_decodes();
     test_ni_sos_ns_zero_rejected();
     test_ni_sos_ns_over_nf_rejected();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

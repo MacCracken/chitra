@@ -1283,7 +1283,7 @@ fn main(): i64 {
     test_budget_zero_and_negative_refuse();
     test_budget_ample_decodes_all_four_formats();
     test_budget_does_not_second_guess_validity();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

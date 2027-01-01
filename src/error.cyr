@@ -16,7 +16,7 @@
 
 enum ChitraErrCode {
     CHITRA_OK              = 0;   # no error
-    CHITRA_ERR_SIGNATURE  = 1;   # no magic: not this decoder's format, or (router) none of the four
+    CHITRA_ERR_SIGNATURE  = 1;   # no magic: not this decoder's format, or (router) none of the five
     CHITRA_ERR_TRUNCATED  = 2;   # input ends before a chunk/field completes
     CHITRA_ERR_BAD_CHUNK  = 3;   # malformed chunk (length/CRC/type/order)
     # "The file is valid; chitra declines it." Deliberately one code covering
@@ -102,6 +102,11 @@ enum ChitraErrCode {
     # only ever refuse this one. ⇒ Reported by crab 2026-08-31, whose thumbnailer needed to tell the
     # operator WHICH kind of nothing it was showing.
     CHITRA_ERR_INFLATE_LIMIT    = 35;  # 1.0.1-1.2.x: past sankoch's 16 MiB; unreachable since 1.3.0
+    # ---- ICO / CUR (chitra 1.6.0, ADR 0017) ----
+    # About the DIRECTORY only. An entry that points past the end of the file is
+    # CHITRA_ERR_TRUNCATED, and a picture that is broken reports what the PNG or the
+    # BMP decoder says of it.
+    CHITRA_ERR_ICO_ENTRY        = 36;  # no such picture, or its entry points into the directory or to an earlier one's
     CHITRA_ERR_OTHER      = 99;  # catch-all
 }
 
@@ -188,6 +193,7 @@ fn chitra_err_name(code): i64 {
     if (code == CHITRA_ERR_BMP_MASK)         { return "invalid BMP channel mask"; }
     if (code == CHITRA_ERR_BUDGET)           { return "decode exceeds caller byte budget"; }
     if (code == CHITRA_ERR_INFLATE_LIMIT)    { return "inflated size exceeds decompressor ceiling"; }
+    if (code == CHITRA_ERR_ICO_ENTRY)        { return "no such picture in the icon"; }
     if (code == CHITRA_ERR_OTHER)      { return "other error"; }
     return "unknown error";
 }

@@ -29,6 +29,9 @@
 #            exercises the genuine dictionary build, not a clear-code
 #            passthrough.
 #
+#   - ICO  — the BMP generator's 32-bpp picture behind a directory, with a
+#            second, smaller one; and the longest directory there can be.
+#
 # Every generated fixture is DECODE-VERIFIED before it is timed (see
 # `_verify`). A benchmark that silently measures a rejected input is worse
 # than no benchmark: it reports the cost of the error path and calls it
@@ -647,6 +650,77 @@ fn _bench_bmp(name, bpp): i64 {
 }
 
 # ================================================================
+# ICO (1.6.0): a directory over what _mk_bmp makes. The router reads every
+# picture's header to find the largest, and decodes that one.
+# ================================================================
+
+# The DIB of a w x h 32-bpp picture at p, as an icon holds it: its height
+# doubled, and no mask, since it has alpha. Returns its length.
+fn _put_ico_dib(p, w, h): i64 {
+    var lo = 0;
+    var f = _mk_bmp(w, h, 32, &lo);
+    memcpy(p, f + 14, lo - 14);
+    _put_u32le(p + 8, h * 2);
+    return lo - 14;
+}
+
+# n pictures: n - 1 of 1 x 1, and the last one w x h.
+fn _mk_ico(n, w, h, len_out): i64 {
+    var b = alloc(6 + n * 60 + 40 + w * h * 4);
+    store8(b + 2, 1);
+    store8(b + 4, n & 255);
+    store8(b + 5, n / 256);
+    var o = 6 + n * 16;
+    var i = 0;
+    var sz = 0;
+    while (i < n) {
+        if (i < n - 1) { sz = _put_ico_dib(b + o, 1, 1); } else { sz = _put_ico_dib(b + o, w, h); }
+        _put_u32le(b + 6 + i * 16 + 8, sz);
+        _put_u32le(b + 6 + i * 16 + 12, o);
+        o = o + sz;
+        i = i + 1;
+    }
+    store64(len_out, o);
+    return b;
+}
+
+fn _verify_ico(bytes, len, n, w, h, label): i64 {
+    var err = 0;
+    if (chitra_ico_count(bytes, len) != n) { _fail(label); return 0; }
+    var img = chitra_image_decode(bytes, len, &err);
+    if (img == 0) { _fail(label); return 0; }
+    if (chitra_image_width(img) != w) { _fail(label); return 0; }
+    if (chitra_image_height(img) != h) { _fail(label); return 0; }
+    if (load8(chitra_image_pixels(img) + 1) != _sample(0, 0, 1)) { _fail(label); return 0; }
+    return 1;
+}
+
+fn _check_ico(n, w, h, label): i64 {
+    var lo = 0;
+    var b = _mk_ico(n, w, h, &lo);
+    if (_verify_ico(b, lo, n, w, h, label) == 1) { _ok(label); }
+    return 0;
+}
+
+fn _bench_ico(name, n, w, h): i64 {
+    var lo = 0;
+    var bytes = _mk_ico(n, w, h, &lo);
+    if (_verify_ico(bytes, lo, n, w, h, name) == 0) { return 0; }
+    var b = bench_new(name);
+    var err = 0;
+    var r = 0;
+    while (r < ROUNDS) {
+        bench_start(b);
+        chitra_image_decode(bytes, lo, &err);
+        bench_stop(b);
+        r = r + 1;
+    }
+    bench_report(b);
+    _csv_row(b);
+    return 0;
+}
+
+# ================================================================
 # GIF generation — the only format here that needs a real ENCODER.
 #
 # PNG delegates compression to sankoch's zlib_compress and BMP has none, but
@@ -1134,6 +1208,7 @@ fn main(): i64 {
     _check_bmp(64, 64, 8, "bmp 8bpp palette");
     _check_gif(64, 64, "gif lzw round-trip");
     _check_bmp_rle(64, 64, "bmp rle8 round-trip");
+    _check_ico(3, 64, 64, "ico, the largest of 3");
 
     println("");
     println("-- PNG decode, 256x256 --");
@@ -1160,6 +1235,12 @@ fn main(): i64 {
     _bench_bmp("bmp_rgba32_256", 32);
     _bench_bmp("bmp_palette8_256", 8);
     _bench_bmp_rle("bmp_rle8_256");
+
+    println("");
+    println("-- ICO decode --");
+    _bench_ico("ico_bgra32_256", 2, BENCH_DIM, BENCH_DIM);
+    # Nothing to decode: what it takes to choose out of the longest directory.
+    _bench_ico("ico_directory_1024", 1024, 2, 2);
 
     println("");
     println("-- GIF decode, 256x256 --");

@@ -482,7 +482,7 @@ fn main(): i64 {
     test_up_h4v1_box_9x7();
     test_up_h2v1_vgroup2_9x7();
     test_up_h1v2_hgroup2_9x7();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

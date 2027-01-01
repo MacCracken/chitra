@@ -1,7 +1,7 @@
 # @public — chitra library include chain.
 # chitra (चित्र — image / picture) — pure-Cyrius CPU raster decoder.
 #
-# Provides: PNG, JPEG, BMP and GIF → canonical RGBA8 decode, plus the
+# Provides: PNG, JPEG, BMP, GIF and ICO / CUR → canonical RGBA8 decode, plus the
 # format-sniffing router chitra_image_decode and the byte-budget entry
 # chitra_image_decode_budget. Sibling AGNOS package
 # in the mould of sakshi / patra / samvada. Consumed by mabda for
@@ -88,3 +88,7 @@ include "src/bmp.cyr"
 # the same leaf-before-builder ordering the JPEG modules use.
 include "src/gif_lzw.cyr"
 include "src/gif.cyr"
+
+# ICO / CUR (1.6.0) — the container, see ADR 0017. Last, because it hands each
+# picture to png.cyr or bmp.cyr, and nothing hands one to it but the router.
+include "src/ico.cyr"

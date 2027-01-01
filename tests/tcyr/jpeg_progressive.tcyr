@@ -1010,7 +1010,7 @@ fn main(): i64 {
     test_pg_scan_ceiling();
     test_pg_budget_reads_sof2();
     test_pg_truncated_inside_a_scan_header();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

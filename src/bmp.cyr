@@ -265,18 +265,70 @@ fn _chitra_bmp_parse_header(src, len, err_out): i64 {
 # context is not stored in the header record — chitra_bmp_decode is one
 # function and keeps it in a local — so the record, and with it the 128-byte
 # cost of a budget refusal (ADR 0008), did not grow.
+#
+# The budget's dimension read is what calls this: a record in the heap, made
+# after every check. The decoder reads the header into its own stack (1.6.0).
 fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
-    if (chitra_bmp_check_signature(src, len) == 0) {
-        store64(err_out, chitra_err(CHITRA_ERR_SIGNATURE));
-        return 0;
+    var fields[112];                     # _CHITRA_BMP_HDR_SIZE
+    var code = _chitra_bmp_read_header(src, len, ctx, 0, &fields);
+    if (code != CHITRA_OK) { store64(err_out, chitra_err(code)); return 0; }
+    var hdr = _chitra_alloc(ctx, _CHITRA_BMP_HDR_SIZE);
+    if (hdr == 0) { store64(err_out, chitra_err(CHITRA_ERR_OOM)); return 0; }
+    var i = 0;
+    while (i < _CHITRA_BMP_HDR_SIZE) {
+        store64(hdr + i, load64(&fields + i));
+        i = i + 8;
+    }
+    return hdr;
+}
+
+# 1 if the DIB of an icon may have a header this long (1.6.0, ADR 0017): a
+# BITMAPINFOHEADER, which is what the format names, or one of the longer ones
+# that begin with it. The 12-byte OS/2 header and the 64-byte one are read in a
+# file and refused here: no real icon with one was found, and Chromium, the one
+# decoder at hand that reads them, applies no mask to them.
+fn _chitra_bmp_icon_size_known(n): i64 {
+    if (n == _CHITRA_BMP_INFO_HEADER_SIZE) { return 1; }
+    if (n == _CHITRA_BMP_V2_HEADER_SIZE) { return 1; }
+    if (n == _CHITRA_BMP_V3_HEADER_SIZE) { return 1; }
+    if (n == _CHITRA_BMP_V4_HEADER_SIZE) { return 1; }
+    if (n == _CHITRA_BMP_V5_HEADER_SIZE) { return 1; }
+    return 0;
+}
+
+# ================================================================
+# _chitra_bmp_read_header — the parser itself. Fills the 112 bytes at `hdr` and
+# returns CHITRA_OK, or returns the reason and allocates nothing (1.6.0: the
+# search for an icon's largest picture reads up to 1,024 of these headers, and
+# what it refuses must cost nothing).
+#
+# `icon` = 1 reads the DIB inside an ICO or a CUR (ADR 0017): `src` is 14 bytes
+# BEFORE it, so that every offset below is the file's own and there is one
+# parser, not two. Those 14 bytes are never read: they are the container's.
+# What else differs, and nothing but this:
+#   - no BITMAPFILEHEADER, so no 'BM' and no pixel-data offset: the bits lie
+#     where the layout puts them, as with a bfOffBits of 0;
+#   - the header is a BITMAPINFOHEADER or one that begins with it;
+#   - the height is the colours' and the mask's together, twice the real one;
+#   - a run-length stream is refused: an icon's biCompression is BI_RGB or, at
+#     16 and 32 bpp, BI_BITFIELDS, and where its mask began would hang on where
+#     the stream ends;
+#   - at 32 bpp BI_RGB the fourth byte is alpha.
+# The colours must all be there. Whether the mask is, the decode asks.
+# ================================================================
+fn _chitra_bmp_read_header(src, len, ctx, icon, hdr): i64 {
+    if (icon == 0) {
+        if (chitra_bmp_check_signature(src, len) == 0) {
+            return CHITRA_ERR_SIGNATURE;
+        }
     }
     # File header + the DIB header's own size field must be present.
     if (len < _CHITRA_BMP_FILE_HEADER_SIZE + 4) {
-        store64(err_out, chitra_err(CHITRA_ERR_TRUNCATED));
-        return 0;
+        return CHITRA_ERR_TRUNCATED;
     }
 
-    var data_off = _chitra_bmp_u32_le(src + 10);
+    var data_off = 0;
+    if (icon == 0) { data_off = _chitra_bmp_u32_le(src + 10); }
     var dib_size = _chitra_bmp_u32_le(src + _CHITRA_BMP_FILE_HEADER_SIZE);
 
     # Header variants. All of V2/V3/V4/V5 are BITMAPINFOHEADER with fields
@@ -307,13 +359,14 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
         if (dib_size == _CHITRA_BMP_V5_HEADER_SIZE) { known = 1; }
         if (dib_size == _CHITRA_BMP_OS22X_HEADER_SIZE) { known = 1; }
         if (known == 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-            return 0;
+            return CHITRA_ERR_BMP_HEADER;
         }
     }
+    if (icon == 1) {
+        if (_chitra_bmp_icon_size_known(dib_size) == 0) { return CHITRA_ERR_BMP_HEADER; }
+    }
     if (len < _CHITRA_BMP_FILE_HEADER_SIZE + dib_size) {
-        store64(err_out, chitra_err(CHITRA_ERR_TRUNCATED));
-        return 0;
+        return CHITRA_ERR_TRUNCATED;
     }
 
     var dib = src + _CHITRA_BMP_FILE_HEADER_SIZE;
@@ -345,8 +398,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # planes is defined as 1; anything else is a malformed header, not a
     # feature (there has never been a multi-plane BMP in the wild).
     if (planes != 1) {
-        store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-        return 0;
+        return CHITRA_ERR_BMP_HEADER;
     }
 
     # Compression. BI_RGB, the two run-length modes and the two bitfield modes
@@ -364,8 +416,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # as BMP_COMPRESSION.
     if (dib_size == _CHITRA_BMP_OS22X_HEADER_SIZE) {
         if (compression >= 3) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_COMPRESSION));
-            return 0;
+            return CHITRA_ERR_BMP_COMPRESSION;
         }
     }
     var is_rle = 0;
@@ -377,10 +428,12 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     if (is_rle == 0) {
         if (is_bitfields == 0) {
             if (compression != _CHITRA_BMP_BI_RGB) {
-                store64(err_out, chitra_err(CHITRA_ERR_BMP_COMPRESSION));
-                return 0;
+                return CHITRA_ERR_BMP_COMPRESSION;
             }
         }
+    }
+    if (icon == 1) {
+        if (is_rle == 1) { return CHITRA_ERR_BMP_COMPRESSION; }
     }
     # The RLE modes are bit-depth specific: RLE8 encodes 8-bpp indices, RLE4
     # encodes 4-bpp nibbles. A mismatch is a malformed header, not a variant —
@@ -388,14 +441,12 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # decoding one as the other would silently produce a different image.
     if (compression == _CHITRA_BMP_BI_RLE8) {
         if (bpp != 8) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-            return 0;
+            return CHITRA_ERR_BMP_HEADER;
         }
     }
     if (compression == _CHITRA_BMP_BI_RLE4) {
         if (bpp != 4) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-            return 0;
+            return CHITRA_ERR_BMP_HEADER;
         }
     }
     # A BITMAPCOREHEADER has no compression field at all, so RLE cannot be
@@ -409,26 +460,28 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
         # compressed"). The RLE stream's end-of-line escape counts rows from the
         # bottom, so the two conventions have no consistent meaning together.
         if (is_rle == 1) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-            return 0;
+            return CHITRA_ERR_BMP_HEADER;
         }
         # No i32-floor case (guards-unreachable, 1.1.1): -2^31 negates exactly
         # in i64, and the CHITRA_MAX_DIM check below refuses the 2^31 it gives.
         top_down = 1;
         h = 0 - h_signed;
     }
+    if (icon == 1) {
+        # The colours' rows and the mask's, which are as many. An odd height is
+        # no such sum, and half a row is not guessed at.
+        if ((h & 1) != 0) { return CHITRA_ERR_BMP_HEADER; }
+        h = h / 2;
+    }
 
     if (w <= 0 || h <= 0) {
-        store64(err_out, chitra_err(CHITRA_ERR_DIMENSIONS));
-        return 0;
+        return CHITRA_ERR_DIMENSIONS;
     }
     if (w > CHITRA_MAX_DIM || h > CHITRA_MAX_DIM) {
-        store64(err_out, chitra_err(CHITRA_ERR_DIMENSIONS));
-        return 0;
+        return CHITRA_ERR_DIMENSIONS;
     }
     if (w * h > _chitra_lim_pixels(ctx)) {
-        store64(err_out, chitra_err(CHITRA_ERR_DIMENSIONS));
-        return 0;
+        return CHITRA_ERR_DIMENSIONS;
     }
 
     # Bit depth. 16 bpp joins in 0.5.2 now that the mask machinery exists: with
@@ -439,15 +492,13 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     if (bpp == 1 || bpp == 4 || bpp == 8) { indexed = 1; }
     if (indexed == 0) {
         if (bpp != 16 && bpp != 24 && bpp != 32) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_DEPTH));
-            return 0;
+            return CHITRA_ERR_BMP_DEPTH;
         }
     }
     # Bitfields only mean anything for the packed-pixel depths.
     if (is_bitfields == 1) {
         if (bpp != 16 && bpp != 32) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-            return 0;
+            return CHITRA_ERR_BMP_HEADER;
         }
     }
 
@@ -460,8 +511,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # (1.4.0), so the same holds there. It stays as the statement of this
     # buffer's own ceiling if those are retuned.
     if (stride * h > _chitra_lim_raw(ctx)) {
-        store64(err_out, chitra_err(CHITRA_ERR_DIMENSIONS));
-        return 0;
+        return CHITRA_ERR_DIMENSIONS;
     }
 
     # Palette. Present for indexed depths; its count is clr_used when set, else
@@ -472,13 +522,11 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
         pal_n = clr_used;
         if (pal_n == 0) { pal_n = 1 << bpp; }
         if (pal_n > (1 << bpp)) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_PALETTE));
-            return 0;
+            return CHITRA_ERR_BMP_PALETTE;
         }
         pal_off = _CHITRA_BMP_FILE_HEADER_SIZE + dib_size;
         if (pal_off + pal_n * pal_stride > len) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_PALETTE));
-            return 0;
+            return CHITRA_ERR_BMP_PALETTE;
         }
     }
 
@@ -521,8 +569,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     if (compression == _CHITRA_BMP_BI_ALPHABITFIELDS) {
         if (has_mask_fields == 1) {
             if (dib_size < _CHITRA_BMP_V3_HEADER_SIZE) {
-                store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK));
-                return 0;
+                return CHITRA_ERR_BMP_MASK;
             }
         }
     }
@@ -537,8 +584,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
                 var nmask = 3;
                 if (compression == _CHITRA_BMP_BI_ALPHABITFIELDS) { nmask = 4; }
                 if (_CHITRA_BMP_FILE_HEADER_SIZE + dib_size + nmask * 4 > len) {
-                    store64(err_out, chitra_err(CHITRA_ERR_TRUNCATED));
-                    return 0;
+                    return CHITRA_ERR_TRUNCATED;
                 }
                 mask_r = _chitra_bmp_u32_le(dib + dib_size + 0);
                 mask_g = _chitra_bmp_u32_le(dib + dib_size + 4);
@@ -572,6 +618,8 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
                         mask_r = 16711680;   # 0x00FF0000
                         mask_g = 65280;      # 0x0000FF00
                         mask_b = 255;        # 0x000000FF
+                        # Unused in a file (ADR 0011), alpha in an icon (ADR 0017).
+                        if (icon == 1) { mask_a = 4278190080; }    # 0xFF000000
                     }
                 }
             }
@@ -581,41 +629,41 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # Validate whatever we ended up with, for the depths that use masks.
     if (bpp == 16 || bpp == 32) {
         if (_chitra_bmp_mask_contiguous(mask_r) == 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if (_chitra_bmp_mask_contiguous(mask_g) == 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if (_chitra_bmp_mask_contiguous(mask_b) == 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if (_chitra_bmp_mask_contiguous(mask_a) == 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         # Overlap is a contradiction, not a blend.
         if ((mask_r & mask_g) != 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if ((mask_r & mask_b) != 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if ((mask_g & mask_b) != 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         if ((mask_a & (mask_r | mask_g | mask_b)) != 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         # A mask must fit inside the pixel word it indexes.
         var pixel_mask = 4294967295;
         if (bpp == 16) { pixel_mask = 65535; }
         if (((mask_r | mask_g | mask_b | mask_a) & (0 - 1 - pixel_mask)) != 0) {
-            store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+            return CHITRA_ERR_BMP_MASK;
         }
         # At least one color channel must be present, or the pixel names nothing.
         if (mask_r == 0) {
             if (mask_g == 0) {
                 if (mask_b == 0) {
-                    store64(err_out, chitra_err(CHITRA_ERR_BMP_MASK)); return 0;
+                    return CHITRA_ERR_BMP_MASK;
                 }
             }
         }
@@ -651,8 +699,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
         }
     }
     if (data_off < _CHITRA_BMP_FILE_HEADER_SIZE + dib_size) {
-        store64(err_out, chitra_err(CHITRA_ERR_BMP_HEADER));
-        return 0;
+        return CHITRA_ERR_BMP_HEADER;
     }
     # For BI_RGB the pixel span is exactly stride*height and must fit. An RLE
     # stream has no computable length — that is the point of it — so only its
@@ -660,18 +707,14 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     # terminates because every iteration consumes at least two bytes.
     if (is_rle == 0) {
         if (data_off + stride * h > len) {
-            store64(err_out, chitra_err(CHITRA_ERR_TRUNCATED));
-            return 0;
+            return CHITRA_ERR_TRUNCATED;
         }
     } else {
         if (data_off >= len) {
-            store64(err_out, chitra_err(CHITRA_ERR_TRUNCATED));
-            return 0;
+            return CHITRA_ERR_TRUNCATED;
         }
     }
 
-    var hdr = _chitra_alloc(ctx, _CHITRA_BMP_HDR_SIZE);
-    if (hdr == 0) { store64(err_out, chitra_err(CHITRA_ERR_OOM)); return 0; }
     store64(hdr + _CHITRA_BH_WIDTH, w);
     store64(hdr + _CHITRA_BH_HEIGHT, h);
     store64(hdr + _CHITRA_BH_TOP_DOWN, top_down);
@@ -686,7 +729,7 @@ fn _chitra_bmp_parse_header_ctx(src, len, ctx, err_out): i64 {
     store64(hdr + _CHITRA_BH_MASK_G, mask_g);
     store64(hdr + _CHITRA_BH_MASK_B, mask_b);
     store64(hdr + _CHITRA_BH_MASK_A, mask_a);
-    return hdr;
+    return CHITRA_OK;
 }
 
 # ================================================================
@@ -900,6 +943,61 @@ fn _chitra_bmp_decode_rle(src, len, data_off, w, h, is_rle4, idx, err_out, consu
     return 0;
 }
 
+# 1 if any of the n pixels has an alpha above 0.
+fn _chitra_bmp_icon_has_alpha(rgba, n): i64 {
+    var i = 0;
+    while (i < n) {
+        if (load8(rgba + i * 4 + 3) != 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# One row of the alpha channel at `a` from its row of the mask, or opaque where
+# the mask has none (0).
+fn _chitra_bmp_icon_mask_row(a, row, w): i64 {
+    var x = 0;
+    while (x < w) {
+        store8(a + x * 4, 255);
+        if (row != 0) {
+            if (_chitra_bmp_index_at(row, x, 1) == 1) { store8(a + x * 4, 0); }
+        }
+        x = x + 1;
+    }
+    return 0;
+}
+
+# ================================================================
+# The whole alpha channel from the mask of an icon's DIB (1.6.0, ADR 0017): one
+# bit for each pixel, in the n bytes behind the colours, in rows padded to 4
+# bytes and in the colours' own row order. A set bit is transparent. The colour
+# under it is kept: Windows XORs it with the screen, so white there says "invert
+# what is below", which RGBA has no word for.
+#
+# Returns 1, or 0 when those bytes end before the mask does: with the file, or where
+# the next picture begins. The rows that are not there are opaque then, as in
+# Chromium at the end of a file: ffmpeg writes such files, with 46 bytes of mask
+# for a 16 x 16 icon that has 64, and refusing them would refuse every picture of
+# 16, 24 or 48 pixels that it writes below 32 bpp.
+# ================================================================
+fn _chitra_bmp_icon_mask(rgba, mask, n, w, h, top_down): i64 {
+    var stride = ((w + 31) / 32) * 4;
+    var whole = 1;
+    var y = 0;
+    var a = 0;
+    while (y < h) {
+        a = rgba + (h - 1 - y) * w * 4 + 3;
+        if (top_down == 1) { a = rgba + y * w * 4 + 3; }
+        if ((y + 1) * stride <= n) { _chitra_bmp_icon_mask_row(a, mask + y * stride, w); }
+        else {
+            _chitra_bmp_icon_mask_row(a, 0, w);
+            whole = 0;
+        }
+        y = y + 1;
+    }
+    return whole;
+}
+
 # ================================================================
 # chitra_bmp_decode — parse (src, len) BMP bytes -> an owned RGBA8
 # ChitraImage. Returns the ChitraImage ptr, or 0 with *err_out set.
@@ -912,9 +1010,18 @@ fn chitra_bmp_decode(src, len, err_out): i64 {
 
 # The BMP decode held to the decode context `ctx` (1.4.0; 0 = defaults).
 fn _chitra_bmp_decode_ctx(src, len, ctx, err_out): i64 {
+    return _chitra_bmp_decode_dib(src, len, ctx, 0, err_out);
+}
+
+# For a BMP file (icon 0), or for the DIB of an ICO or CUR (icon 1, 1.6.0),
+# where `src` is 14 bytes before the DIB and those 14 are never read. An icon's
+# colours go through the same loop; its transparency comes after it.
+fn _chitra_bmp_decode_dib(src, len, ctx, icon, err_out): i64 {
     store64(err_out, 0);
-    var hdr = _chitra_bmp_parse_header_ctx(src, len, ctx, err_out);
-    if (hdr == 0) { return 0; }
+    var fields[112];                     # _CHITRA_BMP_HDR_SIZE
+    var hdr = &fields;
+    var code = _chitra_bmp_read_header(src, len, ctx, icon, hdr);
+    if (code != CHITRA_OK) { store64(err_out, chitra_err(code)); return 0; }
 
     var w = load64(hdr + _CHITRA_BH_WIDTH);
     var h = load64(hdr + _CHITRA_BH_HEIGHT);
@@ -1126,13 +1233,24 @@ fn _chitra_bmp_decode_ctx(src, len, ctx, err_out): i64 {
         y = y + 1;
     }
 
+    # An icon's transparency is its alpha where the colours hold any, else its
+    # mask (1.6.0, ADR 0017). Every fourth byte 0 is a writer that left the byte
+    # alone, not a picture nobody can see.
+    var whole = 1;
+    if (icon == 1) {
+        if (mask_a == 0 || _chitra_bmp_icon_has_alpha(rgba, w * h) == 0) {
+            var mask_off = data_off + stride * h;
+            whole = _chitra_bmp_icon_mask(rgba, src + mask_off, len - mask_off, w, h, top_down);
+        }
+    }
+
     # BMP has no stream terminator to have seen — no IEND, no EOI, no trailer.
     # The whole `data_off + stride * height` span is validated against the input
     # length before a single pixel is read, so if the decode got this far the
     # pixel data was entirely present. 1 is therefore the honest answer here,
     # not a placeholder: unlike the JPEG and GIF paths before 0.7.0, there is no
-    # incomplete-but-decoded state for this field to be hiding. (seen_iend = 1
-    # below.)
+    # incomplete-but-decoded state for this field to be hiding. (`whole`, which is
+    # 1 but for an icon whose mask ends early.)
     # src_ctype sentinel: 0x200 | bpp — so 0x201/0x204/0x208 indexed,
     # 0x218 for 24 bpp, 0x220 for 32 bpp. Distinct from PNG's raw color_type
     # (0/2/3/4/6) and JPEG's 0x100 | ncomp.
@@ -1153,7 +1271,7 @@ fn _chitra_bmp_decode_ctx(src, len, ctx, err_out): i64 {
         if (wd_g > src_depth) { src_depth = wd_g; }
         if (wd_b > src_depth) { src_depth = wd_b; }
     }
-    return _chitra_image_new(ctx, w, h, rgba, 1, 512 + bpp, src_depth, err_out);
+    return _chitra_image_new(ctx, w, h, rgba, whole, 512 + bpp, src_depth, err_out);
 }
 
 # ================================================================

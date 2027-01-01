@@ -4452,7 +4452,7 @@ fn main() {
     test_reject_bad_signature();
     test_reject_truncated();
     test_reject_eoi_before_sos();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

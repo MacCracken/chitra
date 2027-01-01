@@ -12,17 +12,18 @@ the API stabilizes.
 | Reference | Shows |
 |---|---|
 | [`../../programs/smoke.cyr`](../../programs/smoke.cyr) | The minimal "it compiles + links" proof — `include "src/lib.cyr"`, `alloc_init()`, exit 0. Built as `build/chitra_smoke` via `make build`. Proves the full include chain (stdlib + sankoch + thread + domain modules) parses and links clean; it does **not** decode anything. |
-| [`../guides/getting-started.md`](../guides/getting-started.md) | The decode-call sketch — how to call `chitra_image_decode` (the four-format router) or the format-specific `chitra_png_decode` / `chitra_jpeg_decode` (+ their `_rgba8` wrappers), read `ChitraImage` fields, and check `ChitraErr`. |
+| [`../guides/getting-started.md`](../guides/getting-started.md) | The decode-call sketch — how to call `chitra_image_decode` (the five-format router) or the format-specific `chitra_png_decode` / `chitra_jpeg_decode` (+ their `_rgba8` wrappers), read `ChitraImage` fields, and check `ChitraErr`. |
 
 ## The decode shape
 
 For orientation, the public entry points (see
 [`../development/public-surface.md`](../development/public-surface.md) for the
-authoritative frozen list — 29 names as of 1.0.0):
+authoritative frozen list):
 
 - `chitra_image_decode(src, len, err_out) -> ChitraImage*` — the
   format-sniffing router: PNG magic → PNG, JPEG SOI → JPEG, BMP `BM` → BMP,
-  GIF `GIF8?a` → GIF, else `0` with `CHITRA_ERR_SIGNATURE`. Reach for this
+  GIF `GIF8?a` → GIF, an icon or cursor directory → its largest picture, else
+  `0` with `CHITRA_ERR_SIGNATURE`. Reach for this
   when you don't know the format up front.
 - `chitra_image_decode_budget(src, len, max_bytes, err_out)` — the same, but
   refuses **before decoding** if the RGBA8 output would exceed `max_bytes`
@@ -32,6 +33,9 @@ authoritative frozen list — 29 names as of 1.0.0):
   format-specific decoders; `0` on failure with `*err_out` set, else a
   `ChitraImage` whose `chitra_image_pixels` is owned RGBA8
   (`width * height * 4` bytes).
+- `chitra_ico_count` / `chitra_ico_entry` / `chitra_ico_decode_at` (1.6.0) — how
+  many pictures an ICO or a CUR holds, what each of them is, and one of them
+  decoded.
 - `chitra_{png,jpeg,bmp,gif}_decode_rgba8(src, len, w_out, h_out) -> RGBA8*` —
   the thin convenience wrappers when you only want the pixel buffer.
 

@@ -278,7 +278,7 @@ fn main() {
     test_repeated_decode_reset_cycles();
     test_alloc_reset_actually_reclaims();
     test_cold_table_oom_is_oom_not_inflate();
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

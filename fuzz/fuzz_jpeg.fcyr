@@ -2516,7 +2516,7 @@ fn main(): i64 {
     _fuzz_reclaim();
     println("fuzz_jpeg: 30000 CMYK-entry mutation cases survived (contract + counting Allocator)");
 
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();

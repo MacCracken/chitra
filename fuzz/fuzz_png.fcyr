@@ -1462,7 +1462,7 @@ fn main(): i64 {
     _fuzz_reclaim();
     println("fuzz_png: degenerate-length cases survived");
 
-    return assert_summary();
+    return assert_summary() != 0;
 }
 
 var exit_code = main();
