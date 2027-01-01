@@ -86,3 +86,24 @@ screenshots as palette / RGB / RGBA PNG and 4:2:0 / 4:4:4 JPEG, and a photo):
 decodes every literal through a function call, which on a highly compressible screenshot is most of the time.
 That is a sankoch change (CLAUDE.md: DEFLATE is sankoch's job), and the next step for this issue.
 
+
+## Consumer re-measurement (selah 1.0.1, 2026-11-14)
+
+selah took chitra 1.4.1 and re-ran both sides back to back on one machine, on the issue's two files:
+
+| Decode | chitra 1.3.1 (selah 1.0.0) | chitra 1.4.1 (selah 1.0.1) | Rust `image` 0.25.10, same moment | Ratio now |
+|---|---:|---:|---:|---:|
+| PNG 512 × 512 RGBA | 19.33 ms | 15.49 ms | 0.92 ms | **17×** |
+| JPEG 512 × 512 4:4:4 q75 | 48.87 ms | 14.77 ms | 1.29 ms | **11×** |
+
+- **Method.** The chitra columns come from an interleaved A/B of selah's `cyrius bench`, minimum of three runs each.
+  Rust's column comes from `scripts/oracle -- --bench`, three runs, stable to 0.3 %.
+- **What selah adds.** selah's figures include its header probe and its freelist allocator; the allocator costs about
+  1 ms of each (decoding through the bump heap instead: 14.85 and 14.08 ms).
+- **The earlier Rust times were too slow.** The table above gave Rust as 1.31 ms (PNG) and 2.54 ms (JPEG). Those came
+  from selah's M3 run, taken under load, and Rust's whole codec column was about 2× slow in it. So the "~5.5×" in the
+  status line is about 11× measured at the same moment. The JPEG half is not yet inside the 2.5–7× range this
+  report named.
+- **PNG** is filed with sankoch, with fdeflate numbers on the same streams: sankoch's inflate runs 12× fdeflate's on
+  this file, and 49× on a 1080p screenshot
+  (`sankoch/docs/development/issues/2026-11-14-inflate-is-most-of-a-png-decode.md`).
